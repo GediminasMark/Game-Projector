@@ -1,0 +1,101 @@
+//! Remembered choices: %APPDATA%\GameProjector\config.json.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::layout::{Crop, Scale};
+
+/// What to capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CaptureMode {
+    /// The monitor when the game covers it (fullscreen), else the window.
+    #[default]
+    Auto,
+    Window,
+    Monitor,
+}
+
+impl CaptureMode {
+    pub const ALL: [CaptureMode; 3] = [CaptureMode::Auto, CaptureMode::Window, CaptureMode::Monitor];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CaptureMode::Auto => "Auto (fullscreen → monitorius)",
+            CaptureMode::Window => "Langas",
+            CaptureMode::Monitor => "Visas monitorius",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Executable of the last game (preselected next time if it's running).
+    pub last_exe: Option<String>,
+    /// Device name of the output monitor (e.g. `\\.\DISPLAY2`).
+    pub output_device: Option<String>,
+    /// Draw the mouse cursor into the capture.
+    pub cursor: bool,
+    /// Minimise this window after Start.
+    pub minimize_on_start: bool,
+    /// Client ID of your app from dev.twitch.tv/console (a Public client).
+    pub twitch_client_id: String,
+    /// Connect to Twitch when the app starts (set after the first successful sign-in).
+    pub twitch_auto: bool,
+    pub capture_mode: CaptureMode,
+    /// Window capture: only the game's client area, without title bar and borders.
+    pub client_only: bool,
+    /// Capture HDR games in FP16 and tone-map to SDR (only when the game's monitor has HDR on).
+    pub hdr: bool,
+    pub scale: Scale,
+    pub crop: Crop,
+    /// Tray icon; minimising hides the window to the tray.
+    pub tray: bool,
+    /// Start projecting (waiting for `last_exe`) as soon as the app opens.
+    pub start_on_launch: bool,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            last_exe: None,
+            output_device: None,
+            cursor: false,
+            minimize_on_start: true,
+            twitch_client_id: String::new(),
+            twitch_auto: false,
+            capture_mode: CaptureMode::Auto,
+            client_only: true,
+            hdr: true,
+            scale: Scale::Fit,
+            crop: Crop::default(),
+            tray: true,
+            start_on_launch: false,
+        }
+    }
+}
+
+fn path() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("APPDATA")?).join("GameProjector");
+    Some(dir.join("config.json"))
+}
+
+impl Config {
+    pub fn load() -> Config {
+        path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let Some(p) = path() else { return };
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(p, text);
+        }
+    }
+}

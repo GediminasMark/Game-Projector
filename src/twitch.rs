@@ -1,0 +1,499 @@
+//! Twitch: sign in with the Device Code flow (the app shows a code, you approve it in the browser),
+//! then listen to EventSub over a WebSocket and turn notifications into alerts.
+//!
+//! One background thread does everything: sign in (or reuse/refresh the saved token), connect,
+//! subscribe within the 10 s window after `session_welcome`, read until stopped. A
+//! `session_reconnect` moves to the new URL without losing subscriptions; a lost connection (no
+//! message within the keepalive timeout) reconnects and subscribes again.
+//!
+//! The tokens are kept in %APPDATA%\GameProjector\twitch.dat, encrypted with DPAPI (only this
+//! Windows user can read them).
+
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Message, WebSocket};
+
+use crate::alerts::{self, Queue};
+
+/// What the alerts need: follows, subs (new, resub, gifts), bits, channel points. Raids need none.
+pub const SCOPES: &str = "moderator:read:followers channel:read:subscriptions bits:read channel:read:redemptions";
+
+const EVENTSUB_URL: &str = "wss://eventsub.wss.twitch.tv/ws?keepalive_timeout_seconds=10";
+/// Twitch sends a keepalive at least this often (seconds) when nothing else happens.
+const KEEPALIVE: u64 = 10;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    Off,
+    /// Waiting for you to approve the code in the browser.
+    Code {
+        user_code: String,
+        uri: String,
+    },
+    Connecting,
+    Live {
+        login: String,
+        subscribed: usize,
+        failed: Vec<String>,
+    },
+    /// Trying again shortly.
+    Error(String),
+}
+
+pub struct Twitch {
+    pub phase: Mutex<Phase>,
+    pub stop: AtomicBool,
+    pub running: AtomicBool,
+}
+
+impl Default for Twitch {
+    fn default() -> Self {
+        Twitch {
+            phase: Mutex::new(Phase::Off),
+            stop: AtomicBool::new(false),
+            running: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Twitch {
+    pub fn phase(&self) -> Phase {
+        self.phase.lock().map(|p| p.clone()).unwrap_or(Phase::Off)
+    }
+
+    fn set(&self, p: Phase, ui: &eframe::egui::Context) {
+        if let Ok(mut ph) = self.phase.lock() {
+            *ph = p;
+        }
+        ui.request_repaint();
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Tokens {
+    client_id: String,
+    access: String,
+    refresh: String,
+}
+
+/// Who the token belongs to.
+struct Me {
+    id: String,
+    login: String,
+}
+
+type Res<T> = Result<T, String>;
+
+pub fn spawn(client_id: String, tw: Arc<Twitch>, queue: Arc<Queue>, ui: eframe::egui::Context) -> Option<JoinHandle<()>> {
+    tw.stop.store(false, Ordering::SeqCst);
+    tw.running.store(true, Ordering::SeqCst);
+    let thread = std::thread::Builder::new().name("twitch".into()).spawn(move || {
+        run(client_id.trim(), &tw, &queue, &ui);
+        tw.set(Phase::Off, &ui);
+        tw.running.store(false, Ordering::SeqCst);
+    });
+    thread.ok()
+}
+
+/// Forget the saved sign-in.
+pub fn sign_out() {
+    if let Some(p) = token_path() {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Sleep in small steps; false when asked to stop.
+fn nap(tw: &Twitch, secs: f32) -> bool {
+    let until = Instant::now() + Duration::from_secs_f32(secs);
+    while Instant::now() < until {
+        if tw.stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    !tw.stop.load(Ordering::SeqCst)
+}
+
+fn run(client_id: &str, tw: &Twitch, queue: &Queue, ui: &eframe::egui::Context) {
+    if client_id.is_empty() {
+        tw.set(Phase::Error("Įrašyk Client ID".into()), ui);
+        return;
+    }
+    let http = agent();
+    let mut tokens = load_tokens().filter(|t| t.client_id == client_id);
+    let mut wait = 2.0f32;
+    while !tw.stop.load(Ordering::SeqCst) {
+        tw.set(Phase::Connecting, ui);
+        let result =
+            sign_in(&http, client_id, &mut tokens, tw, ui).and_then(|me| session(&http, client_id, &mut tokens, &me, tw, queue, ui));
+        match result {
+            Ok(()) => break,
+            Err(e) => {
+                tw.set(Phase::Error(format!("{e} – bandau iš naujo")), ui);
+                if !nap(tw, wait) {
+                    break;
+                }
+                wait = (wait * 2.0).min(60.0);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTTP
+
+fn agent() -> ureq::Agent {
+    use ureq::tls::{TlsConfig, TlsProvider};
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .into()
+}
+
+fn reply(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Res<(u16, Value)> {
+    let r = r.map_err(|e| format!("Twitch nepasiekiamas: {e}"))?;
+    let status = r.status().as_u16();
+    let body = r.into_body().read_json::<Value>().unwrap_or(Value::Null);
+    Ok((status, body))
+}
+
+fn post_form(http: &ureq::Agent, url: &str, form: &[(&str, &str)]) -> Res<(u16, Value)> {
+    reply(http.post(url).send_form(form.iter().copied()))
+}
+
+fn message_of(v: &Value) -> String {
+    v.get("message").and_then(|m| m.as_str()).unwrap_or("nežinoma klaida").to_string()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sign-in
+
+/// A valid token and whose it is: the saved one, refreshed if it expired, else a new sign-in.
+fn sign_in(http: &ureq::Agent, client_id: &str, tokens: &mut Option<Tokens>, tw: &Twitch, ui: &eframe::egui::Context) -> Res<Me> {
+    if let Some(t) = tokens.as_ref() {
+        if let Some(me) = validate(http, &t.access)? {
+            return Ok(me);
+        }
+        if let Ok(fresh) = refresh(http, client_id, &t.refresh) {
+            save_tokens(&fresh);
+            *tokens = Some(fresh);
+            if let Some(me) = tokens.as_ref().map(|t| validate(http, &t.access)).transpose()?.flatten() {
+                return Ok(me);
+            }
+        }
+        *tokens = None;
+    }
+    let fresh = device_flow(http, client_id, tw, ui)?;
+    save_tokens(&fresh);
+    let me = validate(http, &fresh.access)?.ok_or("Twitch atmetė naują prisijungimą")?;
+    *tokens = Some(fresh);
+    tw.set(Phase::Connecting, ui);
+    Ok(me)
+}
+
+/// `None` when the token is no longer valid.
+fn validate(http: &ureq::Agent, access: &str) -> Res<Option<Me>> {
+    let (status, v) = reply(
+        http.get("https://id.twitch.tv/oauth2/validate")
+            .header("Authorization", format!("OAuth {access}"))
+            .call(),
+    )?;
+    if status == 401 {
+        return Ok(None);
+    }
+    if status != 200 {
+        return Err(format!("validate: {}", message_of(&v)));
+    }
+    let id = v.get("user_id").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    let login = v.get("login").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    Ok(Some(Me { id, login }))
+}
+
+fn tokens_from(client_id: &str, v: &Value) -> Res<Tokens> {
+    let access = v.get("access_token").and_then(|x| x.as_str()).ok_or("nėra access_token")?;
+    let refresh = v.get("refresh_token").and_then(|x| x.as_str()).unwrap_or_default();
+    Ok(Tokens {
+        client_id: client_id.into(),
+        access: access.into(),
+        refresh: refresh.into(),
+    })
+}
+
+fn refresh(http: &ureq::Agent, client_id: &str, refresh_token: &str) -> Res<Tokens> {
+    if refresh_token.is_empty() {
+        return Err("nėra refresh token".into());
+    }
+    let (status, v) = post_form(
+        http,
+        "https://id.twitch.tv/oauth2/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", client_id),
+        ],
+    )?;
+    if status != 200 {
+        return Err(format!("refresh: {}", message_of(&v)));
+    }
+    tokens_from(client_id, &v)
+}
+
+/// Device Code Grant: show the code, open the browser, poll until approved.
+fn device_flow(http: &ureq::Agent, client_id: &str, tw: &Twitch, ui: &eframe::egui::Context) -> Res<Tokens> {
+    let (status, v) = post_form(
+        http,
+        "https://id.twitch.tv/oauth2/device",
+        &[("client_id", client_id), ("scopes", SCOPES)],
+    )?;
+    if status != 200 {
+        return Err(format!(
+            "Prisijungimas: {} (patikrink Client ID ir ar app'as yra Public)",
+            message_of(&v)
+        ));
+    }
+    let device_code = v.get("device_code").and_then(|x| x.as_str()).ok_or("nėra device_code")?.to_string();
+    let user_code = v.get("user_code").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    let uri = v
+        .get("verification_uri")
+        .and_then(|x| x.as_str())
+        .unwrap_or("https://www.twitch.tv/activate")
+        .to_string();
+    let mut interval = v.get("interval").and_then(|x| x.as_u64()).unwrap_or(5).max(1) as f32;
+    let deadline = Instant::now() + Duration::from_secs(v.get("expires_in").and_then(|x| x.as_u64()).unwrap_or(1800));
+    crate::sys::open_url(&uri);
+    tw.set(Phase::Code { user_code, uri }, ui);
+
+    while Instant::now() < deadline {
+        if !nap(tw, interval) {
+            return Err("Atšaukta".into());
+        }
+        let (status, v) = post_form(
+            http,
+            "https://id.twitch.tv/oauth2/token",
+            &[
+                ("client_id", client_id),
+                ("scopes", SCOPES),
+                ("device_code", &device_code),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ],
+        )?;
+        if status == 200 {
+            return tokens_from(client_id, &v);
+        }
+        match message_of(&v).as_str() {
+            "authorization_pending" => {}
+            "slow_down" => interval += 5.0,
+            other => return Err(format!("Prisijungimas nepavyko: {other}")),
+        }
+    }
+    Err("Kodas nebegalioja – prisijunk iš naujo".into())
+}
+
+// ---------------------------------------------------------------------------------------------
+// EventSub
+
+type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
+
+fn connect(url: &str) -> Res<Socket> {
+    let (ws, _) = tungstenite::connect(url).map_err(|e| format!("EventSub: {e}"))?;
+    // No message within the keepalive timeout (plus slack) means the connection is gone.
+    let timeout = Some(Duration::from_secs(KEEPALIVE + 5));
+    match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => {
+            let _ = s.set_read_timeout(timeout);
+        }
+        MaybeTlsStream::NativeTls(s) => {
+            let _ = s.get_ref().set_read_timeout(timeout);
+        }
+        _ => {}
+    }
+    Ok(ws)
+}
+
+/// The next JSON message (answering pings on the way).
+fn next(ws: &mut Socket) -> Res<Value> {
+    loop {
+        match ws.read() {
+            Ok(Message::Text(t)) => return serde_json::from_str(t.as_str()).map_err(|e| format!("EventSub JSON: {e}")),
+            Ok(Message::Close(c)) => {
+                return Err(format!(
+                    "EventSub uždarė ryšį ({})",
+                    c.map(|c| c.code.to_string()).unwrap_or_default()
+                ));
+            }
+            Ok(_) => continue,
+            Err(e) => return Err(format!("Ryšys su EventSub nutrūko: {e}")),
+        }
+    }
+}
+
+fn message_type(v: &Value) -> &str {
+    v.pointer("/metadata/message_type").and_then(|x| x.as_str()).unwrap_or_default()
+}
+
+/// Wait for `session_welcome`; returns the session id.
+fn welcome(ws: &mut Socket) -> Res<String> {
+    let v = next(ws)?;
+    if message_type(&v) != "session_welcome" {
+        return Err(format!("EventSub: tikėjausi welcome, gavau {}", message_type(&v)));
+    }
+    v.pointer("/payload/session/id")
+        .and_then(|x| x.as_str())
+        .map(String::from)
+        .ok_or_else(|| "EventSub: nėra session id".into())
+}
+
+/// (type, version, condition) for every alert.
+fn subscriptions(id: &str) -> Vec<(&'static str, &'static str, Value)> {
+    let b = json!({ "broadcaster_user_id": id });
+    vec![
+        ("channel.follow", "2", json!({ "broadcaster_user_id": id, "moderator_user_id": id })),
+        ("channel.subscribe", "1", b.clone()),
+        ("channel.subscription.message", "1", b.clone()),
+        ("channel.subscription.gift", "1", b.clone()),
+        ("channel.cheer", "1", b.clone()),
+        ("channel.raid", "1", json!({ "to_broadcaster_user_id": id })),
+        ("channel.channel_points_custom_reward_redemption.add", "1", b),
+    ]
+}
+
+/// Subscribe everything to this session. Returns (subscribed, failures). A 401 refreshes the token
+/// once and retries.
+fn subscribe_all(http: &ureq::Agent, client_id: &str, tokens: &mut Option<Tokens>, me: &Me, session_id: &str) -> Res<(usize, Vec<String>)> {
+    let mut ok = 0;
+    let mut failed = Vec::new();
+    for (kind, version, condition) in subscriptions(&me.id) {
+        let body = json!({
+            "type": kind,
+            "version": version,
+            "condition": condition,
+            "transport": { "method": "websocket", "session_id": session_id },
+        });
+        let mut retried = false;
+        loop {
+            let access = tokens.as_ref().map(|t| t.access.clone()).unwrap_or_default();
+            let (status, v) = reply(
+                http.post("https://api.twitch.tv/helix/eventsub/subscriptions")
+                    .header("Authorization", format!("Bearer {access}"))
+                    .header("Client-Id", client_id)
+                    .send_json(&body),
+            )?;
+            match status {
+                202 | 409 => ok += 1,
+                401 if !retried => {
+                    let fresh = refresh(http, client_id, tokens.as_ref().map(|t| t.refresh.as_str()).unwrap_or_default())?;
+                    save_tokens(&fresh);
+                    *tokens = Some(fresh);
+                    retried = true;
+                    continue;
+                }
+                _ => failed.push(format!("{kind}: {}", message_of(&v))),
+            }
+            break;
+        }
+    }
+    Ok((ok, failed))
+}
+
+/// One EventSub session until stopped (Ok) or broken (Err: the caller reconnects).
+fn session(
+    http: &ureq::Agent,
+    client_id: &str,
+    tokens: &mut Option<Tokens>,
+    me: &Me,
+    tw: &Twitch,
+    queue: &Queue,
+    ui: &eframe::egui::Context,
+) -> Res<()> {
+    let mut ws = connect(EVENTSUB_URL)?;
+    let session_id = welcome(&mut ws)?;
+    let (subscribed, failed) = subscribe_all(http, client_id, tokens, me, &session_id)?;
+    if subscribed == 0 {
+        return Err(format!("Nepavyko užsiprenumeruoti: {}", failed.join("; ")));
+    }
+    tw.set(
+        Phase::Live {
+            login: me.login.clone(),
+            subscribed,
+            failed,
+        },
+        ui,
+    );
+
+    loop {
+        if tw.stop.load(Ordering::SeqCst) {
+            let _ = ws.close(None);
+            return Ok(());
+        }
+        let v = next(&mut ws)?;
+        match message_type(&v) {
+            "notification" => {
+                let kind = v.pointer("/payload/subscription/type").and_then(|x| x.as_str()).unwrap_or_default();
+                if let Some(alert) = v.pointer("/payload/event").and_then(|e| alerts::from_event(kind, e)) {
+                    queue.push(alert);
+                    ui.request_repaint();
+                }
+            }
+            "session_reconnect" => {
+                // Move to the new URL; subscriptions come along. Keep the old socket until the new
+                // one says welcome.
+                let url = v
+                    .pointer("/payload/session/reconnect_url")
+                    .and_then(|x| x.as_str())
+                    .ok_or("reconnect be URL")?;
+                let mut fresh = connect(url)?;
+                welcome(&mut fresh)?;
+                let _ = ws.close(None);
+                ws = fresh;
+            }
+            "revocation" => {
+                let kind = v.pointer("/payload/subscription/type").and_then(|x| x.as_str()).unwrap_or("?");
+                let why = v.pointer("/payload/subscription/status").and_then(|x| x.as_str()).unwrap_or("?");
+                if let Ok(mut ph) = tw.phase.lock()
+                    && let Phase::Live { failed, subscribed, .. } = &mut *ph
+                {
+                    *subscribed = subscribed.saturating_sub(1);
+                    failed.push(format!("{kind}: atšaukta ({why})"));
+                }
+                ui.request_repaint();
+            }
+            _ => {} // session_keepalive
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Token storage (DPAPI)
+
+fn token_path() -> Option<std::path::PathBuf> {
+    Some(
+        std::path::PathBuf::from(std::env::var_os("APPDATA")?)
+            .join("GameProjector")
+            .join("twitch.dat"),
+    )
+}
+
+fn load_tokens() -> Option<Tokens> {
+    let data = std::fs::read(token_path()?).ok()?;
+    let plain = crate::sys::unprotect(&data)?;
+    serde_json::from_slice(&plain).ok()
+}
+
+fn save_tokens(t: &Tokens) {
+    let Some(path) = token_path() else { return };
+    let Ok(plain) = serde_json::to_vec(t) else { return };
+    let Some(data) = crate::sys::protect(&plain) else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, data);
+}

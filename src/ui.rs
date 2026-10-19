@@ -1,0 +1,521 @@
+//! The control window: pick the output monitor and the game, Start. Below: settings (applied
+//! live), Twitch alerts.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::thread::JoinHandle;
+
+use eframe::egui::{self, Color32, RichText, vec2};
+
+use crate::alerts::{Alert, Kind, Queue};
+use crate::config::{CaptureMode, Config};
+use crate::layout::Scale;
+use crate::projector::{self, Opts, Params, Shared};
+use crate::sys::{self, GameWindow, Monitor};
+use crate::tray::{self, Tray};
+use crate::twitch::{self, Phase, Twitch};
+
+const WARN: Color32 = Color32::from_rgb(0xE0, 0x90, 0x20);
+const OK: Color32 = Color32::from_rgb(0x2E, 0xCC, 0x71);
+
+/// The control window's title (the tray finds the window by it).
+pub const TITLE: &str = "Game Projector";
+
+pub fn run() -> eframe::Result {
+    let gpu_priority = sys::boost_priority();
+    // Started at logon: go straight to the tray.
+    let hidden = std::env::args().any(|a| a == "--tray");
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(TITLE)
+            .with_inner_size([480.0, 860.0])
+            .with_min_inner_size([400.0, 600.0]),
+        ..Default::default()
+    };
+    eframe::run_native(TITLE, options, Box::new(move |_cc| Ok(Box::new(App::new(gpu_priority, hidden)))))
+}
+
+struct App {
+    cfg: Config,
+    /// What's on disk (saved when `cfg` differs).
+    saved: Config,
+    gpu_priority: Option<&'static str>,
+    windows: Vec<GameWindow>,
+    monitors: Vec<Monitor>,
+    /// Chosen window (HWND as integer) and output monitor (device name).
+    game: Option<usize>,
+    output: Option<String>,
+    filter: String,
+    last_refresh: f64,
+    shared: Arc<Shared>,
+    worker: Option<JoinHandle<()>>,
+    /// What's being shown, for the status line.
+    showing: String,
+    alerts: Arc<Queue>,
+    twitch: Arc<Twitch>,
+    /// Connect on the first frame (needs the egui context).
+    twitch_autostart: bool,
+    tray: Option<Tray>,
+    /// Hide (or minimise) on the first frame.
+    start_hidden: bool,
+    /// Start projecting on the first frame.
+    start_now: bool,
+    /// The logon task exists (and the error from changing it).
+    autostart: bool,
+    autostart_err: Option<String>,
+}
+
+impl App {
+    fn new(gpu_priority: Option<&'static str>, start_hidden: bool) -> App {
+        let cfg = Config::load();
+        let twitch_autostart = cfg.twitch_auto && !cfg.twitch_client_id.trim().is_empty();
+        let shared = Arc::new(Shared::default());
+        let tray = if cfg.tray { tray::spawn(shared.clone()) } else { None };
+        let start_now = cfg.start_on_launch && cfg.last_exe.is_some();
+        let mut app = App {
+            saved: cfg.clone(),
+            cfg,
+            gpu_priority,
+            windows: Vec::new(),
+            monitors: Vec::new(),
+            game: None,
+            output: None,
+            filter: String::new(),
+            last_refresh: f64::NEG_INFINITY,
+            shared,
+            worker: None,
+            showing: String::new(),
+            alerts: Arc::new(Queue::default()),
+            twitch: Arc::new(Twitch::default()),
+            twitch_autostart,
+            tray,
+            start_hidden,
+            start_now,
+            autostart: sys::autostart_enabled(),
+            autostart_err: None,
+        };
+        app.refresh();
+        app
+    }
+
+    fn running(&self) -> bool {
+        self.shared.running.load(Ordering::SeqCst)
+    }
+
+    fn refresh(&mut self) {
+        self.windows = sys::list_windows(self.cfg.last_exe.as_deref());
+        self.monitors = sys::list_monitors();
+        // Keep the choice while it exists; else the last game; else nothing.
+        if self.game.is_none_or(|g| !self.windows.iter().any(|w| w.hwnd == g)) {
+            self.game = self
+                .windows
+                .iter()
+                .find(|w| Some(&w.exe) == self.cfg.last_exe.as_ref())
+                .map(|w| w.hwnd);
+        }
+        // Output: the remembered monitor; else the first one that isn't the main screen.
+        if self.output.as_ref().is_none_or(|o| !self.monitors.iter().any(|m| &m.device == o)) {
+            self.output = self
+                .monitors
+                .iter()
+                .find(|m| Some(&m.device) == self.cfg.output_device.as_ref())
+                .or_else(|| self.monitors.iter().find(|m| !m.primary))
+                .or(self.monitors.first())
+                .map(|m| m.device.clone());
+        }
+    }
+
+    fn opts(&self) -> Opts {
+        Opts {
+            mode: self.cfg.capture_mode,
+            client_only: self.cfg.client_only,
+            hdr: self.cfg.hdr,
+            cursor: self.cfg.cursor,
+            scale: self.cfg.scale,
+            crop: self.cfg.crop,
+        }
+    }
+
+    /// Start with the picked window, or wait for the last game when none is picked.
+    fn start(&mut self, ctx: &egui::Context) {
+        let picked = self.windows.iter().find(|w| Some(w.hwnd) == self.game).cloned();
+        let Some(exe) = picked.as_ref().map(|w| w.exe.clone()).or_else(|| self.cfg.last_exe.clone()) else {
+            return;
+        };
+        let Some(out) = self.monitors.iter().find(|m| Some(&m.device) == self.output.as_ref()).cloned() else {
+            return;
+        };
+        self.cfg.last_exe = Some(exe.clone());
+        self.cfg.output_device = Some(out.device.clone());
+        self.showing = format!("{exe} → {}", out.device.trim_start_matches(r"\\.\"));
+        if let Ok(mut o) = self.shared.opts.lock() {
+            *o = self.opts();
+        }
+        // Alerts that came in while nothing was shown are old news.
+        self.alerts.clear();
+        let params = Params {
+            exe,
+            hint: picked.map(|w| w.hwnd),
+            left: out.left,
+            top: out.top,
+            width: out.width,
+            height: out.height,
+            alerts: self.alerts.clone(),
+        };
+        self.worker = Some(projector::spawn(params, self.shared.clone(), ctx.clone()));
+        if self.cfg.minimize_on_start {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+    }
+
+    fn stop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+
+    fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Fiksavimas");
+            egui::ComboBox::from_id_salt("capture_mode")
+                .width(ui.available_width())
+                .selected_text(self.cfg.capture_mode.label())
+                .show_ui(ui, |ui| {
+                    for m in CaptureMode::ALL {
+                        ui.selectable_value(&mut self.cfg.capture_mode, m, m.label());
+                    }
+                });
+        })
+        .response
+        .on_hover_text("Auto: kai žaidimas užima visą ekraną, fiksuojamas monitorius (patikimiau). Monitoriaus fiksavimas rodo ir kitus langus tame ekrane.");
+        ui.checkbox(&mut self.cfg.client_only, "Be lango rėmelio (tik žaidimo vaizdas)");
+        ui.checkbox(&mut self.cfg.hdr, "HDR žaidimus rodyti kaip SDR (kai HDR įjungtas)");
+        ui.horizontal(|ui| {
+            ui.label("Mastelis");
+            egui::ComboBox::from_id_salt("scale")
+                .width(ui.available_width())
+                .selected_text(self.cfg.scale.label())
+                .show_ui(ui, |ui| {
+                    for s in Scale::ALL {
+                        ui.selectable_value(&mut self.cfg.scale, s, s.label());
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            ui.label("Apkirpti px");
+            let c = &mut self.cfg.crop;
+            ui.add(egui::DragValue::new(&mut c.left).prefix("K ").range(0..=4000))
+                .on_hover_text("Kairė");
+            ui.add(egui::DragValue::new(&mut c.top).prefix("V ").range(0..=4000))
+                .on_hover_text("Viršus");
+            ui.add(egui::DragValue::new(&mut c.right).prefix("D ").range(0..=4000))
+                .on_hover_text("Dešinė");
+            ui.add(egui::DragValue::new(&mut c.bottom).prefix("A ").range(0..=4000))
+                .on_hover_text("Apačia");
+            if ui.small_button("0").on_hover_text("Be apkirpimo").clicked() {
+                *c = Default::default();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.cfg.cursor, "Rodyti kursorių");
+            ui.checkbox(&mut self.cfg.minimize_on_start, "Sumažinti po Start");
+        });
+        ui.checkbox(&mut self.cfg.start_on_launch, "Atsidarius programai iškart Start (laukia žaidimo)");
+        if ui.checkbox(&mut self.cfg.tray, "Ikona tray'uje (sumažinus slepiasi ten)").changed() {
+            self.tray = if self.cfg.tray { tray::spawn(self.shared.clone()) } else { None };
+        }
+        let mut autostart = self.autostart;
+        if ui.checkbox(&mut autostart, "Paleisti kartu su Windows (į tray)").changed() {
+            match sys::set_autostart(autostart) {
+                Ok(()) => {
+                    self.autostart = autostart;
+                    self.autostart_err = None;
+                }
+                Err(e) => self.autostart_err = Some(e),
+            }
+        }
+        if let Some(e) = &self.autostart_err {
+            ui.small(RichText::new(e).color(WARN));
+        }
+    }
+
+    fn twitch_running(&self) -> bool {
+        self.twitch.running.load(Ordering::SeqCst)
+    }
+
+    fn twitch_connect(&mut self, ctx: &egui::Context) {
+        if self.twitch_running() {
+            return;
+        }
+        self.cfg.save();
+        // The thread runs on its own; stopping it only sets a flag (it notices within seconds).
+        let _ = twitch::spawn(
+            self.cfg.twitch_client_id.clone(),
+            self.twitch.clone(),
+            self.alerts.clone(),
+            ctx.clone(),
+        );
+    }
+
+    fn twitch_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let phase = self.twitch.phase();
+        let busy = self.twitch_running();
+        // Remember to reconnect next time once it works.
+        if matches!(phase, Phase::Live { .. }) && !self.cfg.twitch_auto {
+            self.cfg.twitch_auto = true;
+            self.cfg.save();
+        }
+
+        ui.horizontal(|ui| {
+            ui.label("Client ID");
+            ui.add_enabled(
+                !busy,
+                egui::TextEdit::singleline(&mut self.cfg.twitch_client_id)
+                    .hint_text("iš dev.twitch.tv/console")
+                    .password(true)
+                    .desired_width(ui.available_width()),
+            );
+        });
+
+        match &phase {
+            Phase::Off => {
+                ui.label("Neprisijungta.");
+            }
+            Phase::Code { user_code, uri } => {
+                ui.label("Patvirtink naršyklėje (atsidarė automatiškai) šiuo kodu:");
+                ui.label(RichText::new(user_code).size(26.0).strong().monospace());
+                if ui.link("Atidaryti dar kartą").clicked() {
+                    sys::open_url(uri);
+                }
+            }
+            Phase::Connecting => {
+                ui.label("Jungiamasi…");
+            }
+            Phase::Live { login, subscribed, failed } => {
+                ui.colored_label(OK, format!("● Prisijungta kaip {login} · {subscribed} įvykių tipai"));
+                for f in failed {
+                    ui.small(RichText::new(format!("⚠ {f}")).color(WARN));
+                }
+            }
+            Phase::Error(e) => {
+                ui.colored_label(WARN, e);
+            }
+        }
+
+        ui.horizontal(|ui| {
+            if busy {
+                if ui.button("Atsijungti").clicked() {
+                    self.twitch.stop.store(true, Ordering::SeqCst);
+                    self.cfg.twitch_auto = false;
+                    self.cfg.save();
+                }
+            } else {
+                let can = !self.cfg.twitch_client_id.trim().is_empty();
+                if ui.add_enabled(can, egui::Button::new("Prisijungti su Twitch")).clicked() {
+                    self.twitch_connect(&ctx);
+                }
+                if ui
+                    .button("Pamiršti paskyrą")
+                    .on_hover_text("Ištrina išsaugotą prisijungimą")
+                    .clicked()
+                {
+                    twitch::sign_out();
+                    self.cfg.twitch_auto = false;
+                    self.cfg.save();
+                }
+            }
+            if ui.button("Bandomasis alert'as").clicked() {
+                self.alerts.push(Alert {
+                    kind: Kind::Test,
+                    name: "GMark".into(),
+                    action: "This is a test alert!".into(),
+                    message: Some("Alerts are drawn on the capture card output.".into()),
+                });
+            }
+        });
+        let waiting = self.alerts.len();
+        if waiting > 0 && !self.running() {
+            ui.small(format!("{waiting} alert'ai laukia – jie rodomi tik kai projektorius veikia."));
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.twitch.stop.store(true, Ordering::SeqCst);
+        self.stop();
+        if self.cfg != self.saved {
+            self.cfg.save();
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if std::mem::take(&mut self.twitch_autostart) {
+            self.twitch_connect(&ctx);
+        }
+        if std::mem::take(&mut self.start_hidden) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        // Minimised with a tray icon: hide to the tray (the icon brings it back).
+        if self.tray.is_some() && ctx.input(|i| i.viewport().minimized) == Some(true) {
+            sys::hide_main_window();
+        }
+        if std::mem::take(&mut self.start_now) && !self.running() {
+            self.start(&ctx);
+        }
+        // Settings apply live; remember them.
+        if let Ok(mut o) = self.shared.opts.lock() {
+            *o = self.opts();
+        }
+        if self.cfg != self.saved {
+            self.cfg.save();
+            self.saved = self.cfg.clone();
+        }
+        let running = self.running();
+        let now = ctx.input(|i| i.time);
+        if !running && now - self.last_refresh > 2.0 {
+            self.refresh();
+            self.last_refresh = now;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(if running { 500 } else { 2000 }));
+
+        // Bottom: options, the button, status, Twitch.
+        egui::Panel::bottom("controls").show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            ui.add_space(6.0);
+            if let (Some(g), Some(o)) = (self.game, &self.output)
+                && sys::monitor_of(g).as_ref() == Some(o)
+            {
+                ui.colored_label(WARN, "⚠ Žaidimas yra tame pačiame ekrane kaip išvestis – jis bus uždengtas.");
+            }
+            egui::CollapsingHeader::new(RichText::new("Nustatymai").strong())
+                .default_open(false)
+                .show(ui, |ui| self.settings_ui(ui));
+
+            let can_start = (self.game.is_some() || self.cfg.last_exe.is_some()) && self.output.is_some();
+            let (label, fill) = if running {
+                ("■  Stop", Color32::from_rgb(0xC0, 0x39, 0x2B))
+            } else {
+                ("▶  Start", Color32::from_rgb(0x1E, 0x88, 0xE5))
+            };
+            let button = egui::Button::new(RichText::new(label).size(20.0).color(Color32::WHITE))
+                .fill(fill)
+                .min_size(vec2(ui.available_width(), 48.0));
+            if ui.add_enabled(running || can_start, button).clicked() {
+                if running {
+                    self.stop();
+                } else {
+                    self.start(&ctx);
+                }
+            }
+
+            let status = self.shared.status.lock().map(|s| s.clone()).unwrap_or_default();
+            let line = if running {
+                format!("● {} · {}", status, self.showing)
+            } else if status.is_empty() {
+                "Pasirink žaidimą ir spausk Start (arba dukart spustelk žaidimą).".into()
+            } else {
+                status
+            };
+            ui.label(line);
+            if running {
+                let fps = self.shared.fps.load(Ordering::Relaxed);
+                let dropped = self.shared.dropped.load(Ordering::Relaxed);
+                let ms = self.shared.latency_us.load(Ordering::Relaxed) as f32 / 1000.0;
+                ui.label(RichText::new(format!("{fps} fps · praleista {dropped}/s · vėlavimas {ms:.1} ms")).monospace())
+                    .on_hover_text(
+                        "fps: nauji žaidimo kadrai per sekundę. Praleista: kadrai, kuriuos pakeitė naujesnis dar nenupiešus. \
+                         Vėlavimas: nuo kadro užfiksavimo iki jo nupiešimo išvestyje.",
+                    );
+            }
+            let prio = match self.gpu_priority {
+                Some(p) => format!("GPU prioritetas: {p}"),
+                None => "GPU prioritetas nenustatytas – paleisk kaip administratorius".into(),
+            };
+            ui.small(RichText::new(prio).color(if self.gpu_priority.is_some() { Color32::GRAY } else { WARN }));
+
+            ui.separator();
+            egui::CollapsingHeader::new(RichText::new("Twitch alert'ai").strong())
+                .default_open(true)
+                .show(ui, |ui| self.twitch_ui(ui));
+            ui.add_space(4.0);
+        });
+
+        // Top: output monitor and the game list (fills the rest).
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            ui.label(RichText::new("Išvestis (į capture kortą)").strong());
+            let out_label = self
+                .monitors
+                .iter()
+                .enumerate()
+                .find(|(_, m)| Some(&m.device) == self.output.as_ref())
+                .map(|(i, m)| m.label(i))
+                .unwrap_or_else(|| "—".into());
+            ui.add_enabled_ui(!running, |ui| {
+                egui::ComboBox::from_id_salt("output")
+                    .width(ui.available_width())
+                    .selected_text(out_label)
+                    .show_ui(ui, |ui| {
+                        for (i, m) in self.monitors.iter().enumerate() {
+                            ui.selectable_value(&mut self.output, Some(m.device.clone()), m.label(i));
+                        }
+                    });
+            });
+
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Žaidimas").strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!running, egui::Button::new("⟳"))
+                        .on_hover_text("Atnaujinti sąrašą")
+                        .clicked()
+                    {
+                        self.refresh();
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.filter)
+                            .hint_text("Ieškoti…")
+                            .desired_width(160.0),
+                    );
+                });
+            });
+            let filter = self.filter.to_lowercase();
+            let mut start_now = false;
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add_enabled_ui(!running, |ui| {
+                        for w in &self.windows {
+                            if !filter.is_empty() && !w.title.to_lowercase().contains(&filter) && !w.exe.to_lowercase().contains(&filter) {
+                                continue;
+                            }
+                            let selected = self.game == Some(w.hwnd);
+                            let last = Some(&w.exe) == self.cfg.last_exe.as_ref();
+                            let text = RichText::new(format!("{}{}\n{}", if last { "★ " } else { "" }, w.title, w.exe));
+                            let r = ui.add_sized([ui.available_width(), 34.0], egui::Button::selectable(selected, text));
+                            if r.clicked() {
+                                self.game = Some(w.hwnd);
+                            }
+                            if r.double_clicked() {
+                                self.game = Some(w.hwnd);
+                                start_now = true;
+                            }
+                        }
+                        if self.windows.is_empty() {
+                            ui.label("Nerasta langų. Paleisk žaidimą ir spausk ⟳.");
+                        }
+                    });
+                });
+            });
+            if start_now && !running {
+                self.start(&ctx);
+            }
+        });
+    }
+}
