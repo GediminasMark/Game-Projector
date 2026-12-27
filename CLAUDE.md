@@ -14,12 +14,14 @@ from the game, stays small (no Electron/CEF, no encoding, no CPU copies).
 The UI talks Lithuanian (the owner's language). Alert texts are English (viewers see them;
 all in `src/alerts.rs::from_event`).
 
-## Status (2026-10-14)
-- Written in a cloud sandbox without a Windows machine. **It type-checks and passes
-  clippy for `x86_64-pc-windows-msvc`, but it has never been run.** Expect first-run bugs
-  on a real Windows box; fix them with the owner.
-- `src/alerts.rs` has unit tests (event JSON → alert text, queue cap); they pass.
-- The Twitch flow has not been tested against the live API (needs the owner's Client ID).
+## Status
+**Start every session by reading [`docs/PROGRESS.md`](docs/PROGRESS.md)**: goals, decisions, what
+is done, what is verified and what is not, the ordered to-do list and open questions to the owner.
+Update its sections 4–7 in the same commit as your change.
+
+In short (2026-12-27): type-checks and passes clippy for `x86_64-pc-windows-msvc`, unit tests pass,
+but it has **never been run on real Windows**, the GitHub repo/CI has not run yet, Twitch is untested
+against the live API.
 
 ## Architecture
 | File | Role |
