@@ -34,6 +34,23 @@ Toliau programa prisijungia pati. Tokenai saugomi `%APPDATA%\GameProjector\twitc
 
 Alert'ų tekstai (dabar angliški) yra vienoje vietoje: `src/alerts.rs` → `from_event`. Spalvos – `Kind::color`, išvaizda ir animacija – `src/overlay.rs`.
 
+## Įdiegimas ir atnaujinimai
+
+Kiekvienas push'as į `main` GitHub'e sukompiliuoja exe ir išleidžia jį kaip release'ą `build-<nr>` (`.github/workflows/build.yml`). Įdiegta programa pati tikrina release'us (paleidžiant ir kas 6 val.), parsisiunčia naują exe, patikrina jo SHA-256 ir pakeičia save. Persikrauna tada, kai projektorius neveikia ir langas paslėptas tray'uje. Atidarytame lange yra mygtukas **Perkrauti dabar**. Failų kilnoti nebereikia.
+
+Pirmas įdiegimas Windows'e (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/<savininkas>/<repo>/main/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1 -Repo <savininkas>/<repo>
+```
+
+Programa įdiegiama į `%LOCALAPPDATA%\Programs\GameProjector` ir atsiranda Start meniu. Nustatymuose įjunk **Paleisti kartu su Windows**.
+
+**Privatus repo:** reikia fine-grained token'o su *Contents: read* teise tam repo. Perduok jį `install.ps1 -Token <token>` (įrašomas į programos config'ą) arba įrašyk nustatymuose (*Nustatymai → GitHub token*). Atsisiunčiant `install.ps1` iš privataus repo, reikės to paties token'o arba nukopijuoti failą ranka.
+
+Atnaujinimai veikia tik CI build'uose (juose įkeptas `GP_REPO` ir `GP_BUILD`). Vietinis `cargo build` niekada savęs nekeičia.
+
 ## Build
 
 Reikia Rust (MSVC toolchain) ir Windows 10 1903+ (geriausia Windows 11, nes tik ten pavyksta išjungti geltoną capture rėmelį).
@@ -43,7 +60,7 @@ Reikia Rust (MSVC toolchain) ir Windows 10 1903+ (geriausia Windows 11, nes tik 
 .\dist\game-projector.exe
 ```
 
-Arba be Rust ant Windows: įkelk į GitHub, ir `ci/build.yml` (perkelk į `.github/workflows/`) sukompiliuos `game-projector.exe` (Actions → artifact).
+Arba be Rust ant Windows: push'ink į GitHub, ir `.github/workflows/build.yml` sukompiliuos `game-projector.exe` (Releases arba Actions → artifact).
 Iš macOS/Linux tipų patikra: `scripts/check-windows.sh`.
 
 `cargo run` iš ne-admin terminalo nepasileis (error 740, „requires elevation“), nes manifest'as reikalauja admin teisių. Paleisk exe tiesiogiai arba terminalą kaip administratorių. Jei admin nereikia, `build.rs` pakeisk `requireAdministrator` į `asInvoker`. Tada viskas veiks, tik be GPU prioriteto.
@@ -56,6 +73,7 @@ Iš macOS/Linux tipų patikra: `scripts/check-windows.sh`.
 | `src/projector.rs` | Atskira gija: WGC capture → savo tekstūra → fullscreen trikampis → Present(vsync) |
 | `src/sys.rs` | Win32: langų ir monitorių sąrašai, proceso / GPU prioritetas, DPAPI, naršyklė |
 | `src/config.rs` | Prisimenami pasirinkimai |
+| `src/update.rs` | Savaiminis atnaujinimas iš GitHub Releases (SHA-256 patikra, exe keitimas, persikrovimas) |
 | `src/twitch.rs` | Device Code prisijungimas, token refresh, EventSub WebSocket (keepalive, reconnect) |
 | `src/alerts.rs` | EventSub įvykis → alert'o tekstas; eilė |
 | `src/overlay.rs` | Direct2D/DirectWrite banneris ant output swapchain'o |

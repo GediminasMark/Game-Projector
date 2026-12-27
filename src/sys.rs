@@ -351,6 +351,11 @@ pub fn hide_main_window() {
     }
 }
 
+/// The control window is on screen (not hidden in the tray, not minimised).
+pub fn main_window_visible() -> bool {
+    main_window().is_some_and(|h| unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() })
+}
+
 /// Bring the control window back from the tray.
 pub fn show_main_window() {
     if let Some(h) = main_window() {

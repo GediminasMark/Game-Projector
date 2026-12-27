@@ -21,6 +21,9 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 "#;
 
 fn main() {
+    // Baked in by CI (src/update.rs): the repo to update from and this build's release tag.
+    println!("cargo::rerun-if-env-changed=GP_REPO");
+    println!("cargo::rerun-if-env-changed=GP_BUILD");
     // Only when building for Windows with the MSVC toolchain (resource compiler available).
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();

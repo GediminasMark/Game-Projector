@@ -1,0 +1,59 @@
+# Every push and PR: fmt, clippy, tests, release build (exe as a workflow artifact).
+# Every push to main also publishes a GitHub release `build-<run number>` with game-projector.exe.
+# Installed copies find it via the releases API and update themselves (src/update.rs).
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # Baked into the exe: where to look for updates, and which release this build is.
+  GP_REPO: ${{ github.repository }}
+  GP_BUILD: build-${{ github.run_number }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --check
+      - run: cargo clippy --release --locked -- -D warnings
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-projector
+          path: target/release/game-projector.exe
+
+      - name: Publish release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="$GP_BUILD — $(git log -1 --format=%s)"
+          notes="$(git log -1 --format='%h %s%n%n%b')"
+          if gh release view "$GP_BUILD" >/dev/null 2>&1; then
+            gh release upload "$GP_BUILD" target/release/game-projector.exe --clobber
+          else
+            gh release create "$GP_BUILD" target/release/game-projector.exe \
+              --target "$GITHUB_SHA" --title "$title" --notes "$notes" --latest
+          fi

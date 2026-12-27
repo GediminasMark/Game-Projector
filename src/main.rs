@@ -22,6 +22,8 @@ mod tray;
 mod twitch;
 #[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod update;
 
 #[cfg(windows)]
 fn main() -> eframe::Result {

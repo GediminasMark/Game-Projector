@@ -54,6 +54,10 @@ pub struct Config {
     pub tray: bool,
     /// Start projecting (waiting for `last_exe`) as soon as the app opens.
     pub start_on_launch: bool,
+    /// Update from GitHub Releases (CI builds only).
+    pub auto_update: bool,
+    /// Private repo only: a fine-grained GitHub token with read access to the repo's contents.
+    pub github_token: String,
 }
 
 impl Default for Config {
@@ -72,6 +76,8 @@ impl Default for Config {
             crop: Crop::default(),
             tray: true,
             start_on_launch: false,
+            auto_update: true,
+            github_token: String::new(),
         }
     }
 }

@@ -34,6 +34,7 @@ all in `src/alerts.rs::from_event`).
 | `src/alerts.rs` | Platform-independent: `Alert`, `Kind` (colours), capped `Queue`, `from_event` (EventSub → text) |
 | `src/sys.rs` | Win32 helpers: window list (EnumWindows, skips cloaked/tool windows), monitors, `monitor_of`, CPU + GPU scheduling priority (`D3DKMTSetProcessSchedulingPriorityClass`, realtime then high), DPAPI, `open_url` |
 | `src/config.rs` | `%APPDATA%\GameProjector\config.json` |
+| `src/update.rs` | Self-update from GitHub Releases. CI bakes `GP_REPO`/`GP_BUILD` (via `option_env!`); without them updates are off. Thread: check `releases/latest` at start + every 6 h (or on "Tikrinti dabar"); tag ≠ ours → download asset `game-projector.exe` through the API URL (works for private repos with `github_token`), verify size + SHA-256 (asset `digest`, required) + `MZ`, swap files (running exe → `game-projector.old.exe`, new → exe path; rollback on failure). Restarts itself (`--tray`) when the projector isn't running and the control window is hidden; otherwise the Settings button "Perkrauti dabar". `clean_up()` at start deletes `.old.exe` |
 | `build.rs` | Embeds manifest (MSVC builds only): `requireAdministrator` (needed for GPU priority, like OBS) + PerMonitorV2 DPI |
 
 EventSub subscriptions: `channel.follow` v2 (broadcaster + moderator = self),
@@ -46,14 +47,16 @@ Gifted `channel.subscribe` events (`is_gift`) are dropped; the gift event announ
 On Windows (MSVC toolchain): `cargo build --release`, run `target\release\game-projector.exe`
 (UAC prompt: it requires admin). `cargo run` from a non-elevated terminal fails with error 740.
 Or `.\build.ps1`, which builds and copies the exe to `dist\`.
-CI: `ci/build.yml` builds on `windows-latest` and uploads the exe. **Move it to `.github/workflows/build.yml`** (it could not be written there remotely) before pushing to GitHub.
+CI: `.github/workflows/build.yml` (windows-latest): fmt, clippy `-D warnings`, tests, release build on
+every push/PR. **Every push to `main` publishes release `build-<run number>`** with
+`game-projector.exe`; installed copies update themselves from it (`src/update.rs`). So shipping a
+change to the owner = commit + push to `main`. Don't break `main`: CI must stay green.
+First install on Windows: `install.ps1 -Repo owner/repo [-Token …]` (see README).
 
-**Build the exe on the owner's Mac:** `scripts/build-windows.sh` (cargo-xwin, MSVC target; the
-owner accepted the MSVC CRT/SDK license) → `dist/game-projector.zip`. After every build, upload the
-zip to the owner's Google Drive folder "Sync"
-(https://drive.google.com/drive/u/0/folders/1zUB1DqPoyJrpAQrzvvhh8wArXd3meVWr); the owner pulls
-it from there on the Windows PC. Upload via Chrome: Drive's "New → File upload" input
-(stub `HTMLInputElement.prototype.click` for file inputs first so no native picker opens).
+**Build the exe on the owner's Mac (local testing only):** `scripts/build-windows.sh` (cargo-xwin,
+MSVC target; the owner accepted the MSVC CRT/SDK license) → `dist/game-projector.zip`. Such a local
+build has no `GP_REPO`/`GP_BUILD`, so it never updates itself. The owner's Windows PC gets new
+versions from GitHub Releases now; the old Google Drive "Sync" hand-off is no longer needed.
 
 Type-check from macOS/Linux without Windows (what was used so far):
 `scripts/check-windows.sh` (needs rust-src: `rustup component add rust-src`; uses

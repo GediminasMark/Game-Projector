@@ -14,6 +14,7 @@ use crate::projector::{self, Opts, Params, Shared};
 use crate::sys::{self, GameWindow, Monitor};
 use crate::tray::{self, Tray};
 use crate::twitch::{self, Phase, Twitch};
+use crate::update::{self, Updater};
 
 const WARN: Color32 = Color32::from_rgb(0xE0, 0x90, 0x20);
 const OK: Color32 = Color32::from_rgb(0x2E, 0xCC, 0x71);
@@ -32,7 +33,12 @@ pub fn run() -> eframe::Result {
             .with_min_inner_size([400.0, 600.0]),
         ..Default::default()
     };
-    eframe::run_native(TITLE, options, Box::new(move |_cc| Ok(Box::new(App::new(gpu_priority, hidden)))))
+    update::clean_up();
+    eframe::run_native(
+        TITLE,
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(gpu_priority, hidden, cc.egui_ctx.clone())))),
+    )
 }
 
 struct App {
@@ -63,13 +69,15 @@ struct App {
     /// The logon task exists (and the error from changing it).
     autostart: bool,
     autostart_err: Option<String>,
+    updater: Arc<Updater>,
 }
 
 impl App {
-    fn new(gpu_priority: Option<&'static str>, start_hidden: bool) -> App {
+    fn new(gpu_priority: Option<&'static str>, start_hidden: bool, ctx: egui::Context) -> App {
         let cfg = Config::load();
         let twitch_autostart = cfg.twitch_auto && !cfg.twitch_client_id.trim().is_empty();
         let shared = Arc::new(Shared::default());
+        let updater = update::spawn(cfg.auto_update, cfg.github_token.clone(), shared.clone(), ctx);
         let tray = if cfg.tray { tray::spawn(shared.clone()) } else { None };
         let start_now = cfg.start_on_launch && cfg.last_exe.is_some();
         let mut app = App {
@@ -93,6 +101,7 @@ impl App {
             start_now,
             autostart: sys::autostart_enabled(),
             autostart_err: None,
+            updater,
         };
         app.refresh();
         app
@@ -238,6 +247,62 @@ impl App {
         if let Some(e) = &self.autostart_err {
             ui.small(RichText::new(e).color(WARN));
         }
+        ui.separator();
+        self.update_ui(ui);
+    }
+
+    fn update_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Versija").strong());
+            ui.label(update::version());
+        });
+        let ci = update::REPO.is_some() && update::BUILD.is_some();
+        ui.add_enabled(
+            ci,
+            egui::Checkbox::new(&mut self.cfg.auto_update, "Atnaujinti automatiškai iš GitHub"),
+        )
+        .on_hover_text("Tikrina kas 6 val. Naują versiją įdiegia, kai projektorius neveikia ir langas paslėptas tray'uje.");
+        let phase = self.updater.phase();
+        let (text, color) = match &phase {
+            update::Phase::Off(why) => (format!("Atnaujinimai: {why}"), Color32::GRAY),
+            update::Phase::Checking => ("Tikrinama…".into(), Color32::GRAY),
+            update::Phase::UpToDate => ("Naujausia versija".into(), OK),
+            update::Phase::Downloading(t) => (format!("Parsisiunčiama {t}…"), Color32::GRAY),
+            update::Phase::Ready(t) => (format!("{t} paruošta – įsijungs persikrovus"), OK),
+            update::Phase::Error(e) => (format!("Atnaujinimas: {e}"), WARN),
+        };
+        ui.small(RichText::new(text).color(color));
+        ui.horizontal(|ui| {
+            let busy = matches!(phase, update::Phase::Checking | update::Phase::Downloading(_));
+            if ui
+                .add_enabled(ci && !busy && self.cfg.auto_update, egui::Button::new("Tikrinti dabar"))
+                .clicked()
+            {
+                self.updater.poke.store(true, Ordering::SeqCst);
+            }
+            if matches!(phase, update::Phase::Ready(_)) {
+                let can = !self.running();
+                if ui
+                    .add_enabled(can, egui::Button::new("Perkrauti dabar"))
+                    .on_disabled_hover_text("Pirma sustabdyk projektorių")
+                    .clicked()
+                {
+                    self.cfg.save();
+                    update::restart(false);
+                }
+            }
+        });
+        if ci {
+            ui.horizontal(|ui| {
+                ui.label("GitHub token");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cfg.github_token)
+                        .password(true)
+                        .hint_text("tik privačiam repo")
+                        .desired_width(ui.available_width()),
+                );
+            });
+        }
     }
 
     fn twitch_running(&self) -> bool {
@@ -375,6 +440,12 @@ impl eframe::App for App {
         if self.cfg != self.saved {
             self.cfg.save();
             self.saved = self.cfg.clone();
+        }
+        self.updater.enabled.store(self.cfg.auto_update, Ordering::SeqCst);
+        if let Ok(mut t) = self.updater.token.lock()
+            && *t != self.cfg.github_token
+        {
+            t.clone_from(&self.cfg.github_token);
         }
         let running = self.running();
         let now = ctx.input(|i| i.time);
