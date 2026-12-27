@@ -13,8 +13,7 @@ Dual-PC stream setup'as Windows'e. Ant gaming PC žaidžiama, o antras GPU išė
 2. **Nekenkia žaidimui.** Kadras visą laiką lieka GPU, nėra encode'o ir CPU kopijų, aukštas GPU prioritetas kaip OBS.
 3. **Neperima fokuso** iš žaidimo ir **neliečia žaidimo proceso**: jokio DLL hook'o, kad anti-cheat nekliūtų.
 4. **Mažas ir lengvas:** Rust, be Electron ir be naršyklės variklio.
-5. **Twitch alert'ai** (follow, sub/resub/gift, bits, raid, channel points) piešiami tiesiai ant išvesties, be Streamlabs ir browser source.
-6. **Atnaujinimai be failų kilnojimo:** push į GitHub, ir Windows'e programa atsinaujina pati.
+5. **Atnaujinimai be failų kilnojimo:** push į GitHub, ir Windows'e programa atsinaujina pati.
 
 ## 3. Pagrindiniai sprendimai ir kodėl
 
@@ -24,9 +23,7 @@ Dual-PC stream setup'as Windows'e. Ant gaming PC žaidžiama, o antras GPU išė
 | Išvestis per HDMI į capture kortą | Mažiausias latency, stream PC nieko nereikia diegti | Tinklas (NVENC + SRT/NDI) – 30–80 ms ir encode |
 | D3D11 flip-model swapchain, savas Win32 langas | Tiesus GPU kelias, pilna kontrolė (topmost, no-activate) | wgpu – papildomas sluoksnis be naudos |
 | egui (glow) valdymo langas | Mažas, greitas, tas pats Rust | Electron/WebView |
-| Alert'ai per Direct2D ant to paties swapchain'o | Žiūrovai mato alert'ą, OBS'e nieko daryti nereikia | Browser source stream PC |
-| Twitch EventSub WebSocket + Device Code prisijungimas | Nereikia serverio ir redirect'o, tinka desktop programai | Webhook'ai (reikia viešo serverio), PubSub (išjungtas) |
-| Tokenai užšifruoti DPAPI | Gali perskaityti tik tas pats Windows vartotojas | Plain JSON |
+| Be Twitch alert'ų (išimta 2026-12-28) | Alert'ai jau eina per OBS stream PC, čia jie dubliuotųsi | Direct2D baneriai + EventSub (kodas commit'e `72023ac`) |
 | Savaiminis atnaujinimas per GitHub Releases | Push → CI → release → programa atsinaujina pati | Google Drive „Sync“ aplankas (buvo naudotas, nebereikia) |
 | Admin manifest'as | Realtime GPU prioritetas be strigimų (kaip OBS) | `asInvoker` – lieka galimybė, jei UAC trukdo |
 
@@ -57,13 +54,17 @@ Dual-PC stream setup'as Windows'e. Ant gaming PC žaidžiama, o antras GPU išė
 ### 2026-12-28 – GitHub repo
 - Sukurtas viešas repo [`GediminasMark/Game-Projector`](https://github.com/GediminasMark/Game-Projector). Pirmas CI praėjo, išleistas `build-1`.
 - `firmware/*/build/` išimtas iš git ir įtrauktas į `.gitignore` (failai lieka tik diske; senoje istorijoje jie tebėra).
+- Valdymo lango peržiūra Mac'e (`cargo run`, `src/preview/`): tikras langas su išgalvotais žaidimais ir monitoriais, be vaizdo fiksavimo ir be nustatymų išsaugojimo. Bendri tipai iškelti į `src/shared.rs`.
+- **Twitch alert'ai išimti** (`twitch.rs`, `alerts.rs`, `overlay.rs`, DPAPI, Direct2D, `tungstenite`): savininkas alert'us rodo per OBS stream PC.
+- Žaidimų sąrašo tekstas sulygiuotas kairėje.
+- **Langelis virš žaidimo** (`src/hud.rs`, nustatymuose, numatytai išjungtas): fps, praleisti kadrai, vėlavimas. Atskiras langas, į žaidimą nesikiša, nuo fiksavimo neslepiamas. Kai įjungtas, Auto fiksuoja tik žaidimo langą.
 
 ## 5. Kas patikrinta ir kas ne
 
 | Patikrinta | Nepatikrinta |
 |---|---|
 | Kompiliuojasi ir praeina clippy `x86_64-pc-windows-msvc` (tipų patikra iš Linux/Mac) | **Programa dar nė karto nepaleista tikrame Windows** |
-| `alerts.rs` ir `layout.rs` unit testai | Twitch prisijungimas su tikru Client ID ir tikri įvykiai |
+| `layout.rs` unit testai | Langelis virš žaidimo ir lango fiksavimas su Apex „Fullscreen“ |
 | Clippy praeina su CI kintamaisiais (`GP_REPO`, `GP_BUILD`) ir be jų | `install.ps1` tikrame Windows |
 | GitHub Actions: fmt, clippy, testai, release build ir `build-1` publikavimas (`windows-latest`) | |
 | | Savaiminis atnaujinimas (parsisiuntimas, exe keitimas, persikrovimas) |
@@ -72,16 +73,14 @@ Dual-PC stream setup'as Windows'e. Ant gaming PC žaidžiama, o antras GPU išė
 ## 6. Kas liko (eilės tvarka)
 
 1. ~~Sukurti GitHub repo ir push'inti~~ – padaryta 2026-12-28, CI žalias, `build-1` išleistas.
-2. **Įdiegti Windows'e** per `install.ps1` ir **pirmas tikras paleidimas.** Patikrinti: žaidimų sąrašą, ar išvestis atsiranda tinkamame monitoriuje tinkamu dydžiu, fps, ar neperima fokuso, bandomąjį alert'ą, tray ir autostart.
+2. **Įdiegti Windows'e** per `install.ps1` ir **pirmas tikras paleidimas.** Patikrinti: žaidimų sąrašą, ar išvestis atsiranda tinkamame monitoriuje tinkamu dydžiu, fps, ar neperima fokuso, tray ir autostart. Su Apex „Fullscreen“: ar stream PC mato vaizdą ir ar matosi langelis virš žaidimo (jei ne – bandyti Borderless).
 3. **Patikrinti atnaujinimą:** padaryti nedidelį pakeitimą → push → `build-2` → programa turi atsinaujinti pati.
-4. **Twitch:** užregistruoti Public app'ą dev.twitch.tv ir pirmą kartą prisijungti.
-5. **Smart App Control** blokuoja nepasirašytą exe. Galimybės: išjungti SAC arba pasirašyti per Azure Artifact Signing (galima įdėti į CI).
-6. Žinomi trūkumai: pasikeitus monitorių išdėstymui reikia Stop/Start, hybrid-GPU laptop'uose capture ir output turi būti tame pačiame adapteryje.
+4. **Smart App Control** blokuoja nepasirašytą exe. Galimybės: išjungti SAC arba pasirašyti per Azure Artifact Signing (galima įdėti į CI).
+5. Žinomi trūkumai: pasikeitus monitorių išdėstymui reikia Stop/Start, hybrid-GPU laptop'uose capture ir output turi būti tame pačiame adapteryje.
 
 ## 7. Atviri klausimai savininkui
 
-- **Twitch:** palikti tik alert'us ant išvesties, ar pridėti **in-game overlay** savininkui (žiūrovų skaičius, chat'as per `channel.chat.message` ir įvykiai)? Tai būtų click-through topmost langas žaidimo monitoriuje su `WDA_EXCLUDEFROMCAPTURE`, be DLL injection. O gal Twitch visai išimti?
-- **Alert'ų kalba:** dabar angliška (`alerts.rs::from_event`).
+- Ką toliau: žaidimo garsas į HDMI, privatumo ekranas, OBS valdymas ir būsena langelyje?
 
 ## 8. Taisyklės agentams (trumpai)
 

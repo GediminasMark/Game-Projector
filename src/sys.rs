@@ -27,37 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 
-/// A top-level window that can be captured.
-#[derive(Clone, Debug)]
-pub struct GameWindow {
-    /// The HWND as an integer (HWND isn't `Send`).
-    pub hwnd: usize,
-    pub title: String,
-    /// Executable file name, e.g. `cs2.exe`.
-    pub exe: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct Monitor {
-    /// e.g. `\\.\DISPLAY2`.
-    pub device: String,
-    pub left: i32,
-    pub top: i32,
-    pub width: i32,
-    pub height: i32,
-    pub primary: bool,
-    /// Refresh rate in Hz (0 if unknown).
-    pub hz: u32,
-}
-
-impl Monitor {
-    pub fn label(&self, index: usize) -> String {
-        let name = self.device.trim_start_matches(r"\\.\");
-        let primary = if self.primary { " · pagrindinis" } else { "" };
-        let hz = if self.hz > 0 { format!(" @ {} Hz", self.hz) } else { String::new() };
-        format!("{}. {name} — {}×{}{hz}{primary}", index + 1, self.width, self.height)
-    }
-}
+pub use crate::shared::{GameWindow, Monitor};
 
 pub fn hwnd(h: usize) -> HWND {
     HWND(h as *mut core::ffi::c_void)
@@ -185,8 +155,11 @@ pub fn list_monitors() -> Vec<Monitor> {
 
 /// The device name of the monitor a window is (mostly) on.
 pub fn monitor_of(h: usize) -> Option<String> {
-    let m = unsafe { MonitorFromWindow(hwnd(h), MONITOR_DEFAULTTONEAREST) };
-    monitor_info(m).map(|m| m.device)
+    game_monitor(h).map(|m| m.device)
+}
+
+pub fn game_monitor(h: usize) -> Option<Monitor> {
+    monitor_info(monitor_handle(h))
 }
 
 /// The monitor a window is (mostly) on.
@@ -456,46 +429,4 @@ pub fn boost_priority() -> Option<&'static str> {
         }
         None
     }
-}
-
-/// Open a link in the default browser.
-pub fn open_url(url: &str) {
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{HSTRING, PCWSTR, w};
-    let url = HSTRING::from(url);
-    unsafe {
-        ShellExecuteW(None, w!("open"), &url, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-    }
-}
-
-fn dpapi(data: &[u8], encrypt: bool) -> Option<Vec<u8>> {
-    use windows::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
-    use windows::core::PCWSTR;
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: data.len() as u32,
-        pbData: data.as_ptr() as *mut u8,
-    };
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    unsafe {
-        let r = if encrypt {
-            CryptProtectData(&input, PCWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
-        } else {
-            CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
-        };
-        r.ok()?;
-        let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
-        let _ = LocalFree(Some(HLOCAL(out.pbData.cast())));
-        Some(bytes)
-    }
-}
-
-/// Encrypt for this Windows user (DPAPI).
-pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
-    dpapi(data, true)
-}
-
-pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
-    dpapi(data, false)
 }

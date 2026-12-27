@@ -18,22 +18,6 @@ Vienas mygtukas: paleidi, pasirenki žaidimą, spaudi **Start**.
 
 Projektorius pats sustoja, kai užsidaro žaidimo langas. Tada gali pasirinkti kitą žaidimą.
 
-## Twitch alert'ai
-
-Follow, sub, resub, gift, bits, raid ir channel points įvykiai rodomi kaip banneris ekrano viršuje, tiesiai ant capture kortos išvesties. Stream PC jį gauna jau įkeptą į vaizdą, todėl browser source nereikia. Įvykiai gaunami per **EventSub WebSocket**, serverio nereikia.
-
-Vienkartinis nustatymas:
-1. Eik į [dev.twitch.tv/console/apps](https://dev.twitch.tv/console/apps) ir spausk **Register Your Application**.
-   - OAuth Redirect URL: `http://localhost` (laukas privalomas, bet nenaudojamas).
-   - Category: *Broadcaster Suite*.
-   - **Client Type: Public**.
-2. Nukopijuok **Client ID** į programos Twitch sekciją ir spausk **Prisijungti su Twitch**.
-3. Naršyklėje atsidarys Twitch su kodu. Patvirtink. Programa prisijungs ir pradės klausytis įvykių.
-
-Toliau programa prisijungia pati. Tokenai saugomi `%APPDATA%\GameProjector\twitch.dat`, užšifruoti per Windows DPAPI, ir automatiškai atnaujinami (refresh). **Bandomasis alert'as** mygtukas leidžia pasitikrinti vaizdą be tikro follow.
-
-Alert'ų tekstai (dabar angliški) yra vienoje vietoje: `src/alerts.rs` → `from_event`. Spalvos – `Kind::color`, išvaizda ir animacija – `src/overlay.rs`.
-
 ## Įdiegimas ir atnaujinimai
 
 Kiekvienas push'as į `main` GitHub'e sukompiliuoja exe ir išleidžia jį kaip release'ą `build-<nr>` (`.github/workflows/build.yml`). Įdiegta programa pati tikrina release'us (paleidžiant ir kas 6 val.), parsisiunčia naują exe, patikrina jo SHA-256 ir pakeičia save. Persikrauna tada, kai projektorius neveikia ir langas paslėptas tray'uje. Atidarytame lange yra mygtukas **Perkrauti dabar**. Failų kilnoti nebereikia.
@@ -71,12 +55,9 @@ Iš macOS/Linux tipų patikra: `scripts/check-windows.sh`.
 |---|---|
 | `src/ui.rs` | egui valdymo langas: monitorius, žaidimų sąrašas, Start/Stop, statusas |
 | `src/projector.rs` | Atskira gija: WGC capture → savo tekstūra → fullscreen trikampis → Present(vsync) |
-| `src/sys.rs` | Win32: langų ir monitorių sąrašai, proceso / GPU prioritetas, DPAPI, naršyklė |
+| `src/sys.rs` | Win32: langų ir monitorių sąrašai, proceso / GPU prioritetas |
 | `src/config.rs` | Prisimenami pasirinkimai |
 | `src/update.rs` | Savaiminis atnaujinimas iš GitHub Releases (SHA-256 patikra, exe keitimas, persikrovimas) |
-| `src/twitch.rs` | Device Code prisijungimas, token refresh, EventSub WebSocket (keepalive, reconnect) |
-| `src/alerts.rs` | EventSub įvykis → alert'o tekstas; eilė |
-| `src/overlay.rs` | Direct2D/DirectWrite banneris ant output swapchain'o |
 | `build.rs` | Manifest'as: admin + PerMonitorV2 DPI |
 
 ## Žinomi apribojimai

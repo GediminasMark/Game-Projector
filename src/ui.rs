@@ -1,5 +1,5 @@
 //! The control window: pick the output monitor and the game, Start. Below: settings (applied
-//! live), Twitch alerts.
+//! live).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -7,13 +7,12 @@ use std::thread::JoinHandle;
 
 use eframe::egui::{self, Color32, RichText, vec2};
 
-use crate::alerts::{Alert, Kind, Queue};
-use crate::config::{CaptureMode, Config};
+use crate::config::{CaptureMode, Config, Corner};
+use crate::hud::{self, Hud};
 use crate::layout::Scale;
 use crate::projector::{self, Opts, Params, Shared};
 use crate::sys::{self, GameWindow, Monitor};
 use crate::tray::{self, Tray};
-use crate::twitch::{self, Phase, Twitch};
 use crate::update::{self, Updater};
 
 const WARN: Color32 = Color32::from_rgb(0xE0, 0x90, 0x20);
@@ -57,11 +56,8 @@ struct App {
     worker: Option<JoinHandle<()>>,
     /// What's being shown, for the status line.
     showing: String,
-    alerts: Arc<Queue>,
-    twitch: Arc<Twitch>,
-    /// Connect on the first frame (needs the egui context).
-    twitch_autostart: bool,
     tray: Option<Tray>,
+    hud: Option<Hud>,
     /// Hide (or minimise) on the first frame.
     start_hidden: bool,
     /// Start projecting on the first frame.
@@ -75,10 +71,10 @@ struct App {
 impl App {
     fn new(gpu_priority: Option<&'static str>, start_hidden: bool, ctx: egui::Context) -> App {
         let cfg = Config::load();
-        let twitch_autostart = cfg.twitch_auto && !cfg.twitch_client_id.trim().is_empty();
         let shared = Arc::new(Shared::default());
         let updater = update::spawn(cfg.auto_update, cfg.github_token.clone(), shared.clone(), ctx);
         let tray = if cfg.tray { tray::spawn(shared.clone()) } else { None };
+        let hud = if cfg.hud { hud::spawn(shared.clone()) } else { None };
         let start_now = cfg.start_on_launch && cfg.last_exe.is_some();
         let mut app = App {
             saved: cfg.clone(),
@@ -93,10 +89,8 @@ impl App {
             shared,
             worker: None,
             showing: String::new(),
-            alerts: Arc::new(Queue::default()),
-            twitch: Arc::new(Twitch::default()),
-            twitch_autostart,
             tray,
+            hud,
             start_hidden,
             start_now,
             autostart: sys::autostart_enabled(),
@@ -136,12 +130,17 @@ impl App {
 
     fn opts(&self) -> Opts {
         Opts {
-            mode: self.cfg.capture_mode,
+            // Monitor capture would show the in-game box to the viewers: Auto stays on the window.
+            mode: match self.cfg.capture_mode {
+                CaptureMode::Auto if self.cfg.hud => CaptureMode::Window,
+                mode => mode,
+            },
             client_only: self.cfg.client_only,
             hdr: self.cfg.hdr,
             cursor: self.cfg.cursor,
             scale: self.cfg.scale,
             crop: self.cfg.crop,
+            hud_corner: self.cfg.hud_corner,
         }
     }
 
@@ -160,8 +159,6 @@ impl App {
         if let Ok(mut o) = self.shared.opts.lock() {
             *o = self.opts();
         }
-        // Alerts that came in while nothing was shown are old news.
-        self.alerts.clear();
         let params = Params {
             exe,
             hint: picked.map(|w| w.hwnd),
@@ -169,7 +166,6 @@ impl App {
             top: out.top,
             width: out.width,
             height: out.height,
-            alerts: self.alerts.clone(),
         };
         self.worker = Some(projector::spawn(params, self.shared.clone(), ctx.clone()));
         if self.cfg.minimize_on_start {
@@ -229,6 +225,27 @@ impl App {
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.cfg.cursor, "Rodyti kursorių");
             ui.checkbox(&mut self.cfg.minimize_on_start, "Sumažinti po Start");
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut self.cfg.hud, "Langelis virš žaidimo (fps, vėlavimas)")
+                .on_hover_text(
+                    "Matai tik tu: Auto režime tada fiksuojamas tik žaidimo langas. Su „Visas monitorius“ langelį matys ir žiūrovai.",
+                )
+                .changed()
+            {
+                self.hud = if self.cfg.hud { hud::spawn(self.shared.clone()) } else { None };
+            }
+            ui.add_enabled_ui(self.cfg.hud, |ui| {
+                egui::ComboBox::from_id_salt("hud_corner")
+                    .width(ui.available_width())
+                    .selected_text(self.cfg.hud_corner.label())
+                    .show_ui(ui, |ui| {
+                        for c in Corner::ALL {
+                            ui.selectable_value(&mut self.cfg.hud_corner, c, c.label());
+                        }
+                    });
+            });
         });
         ui.checkbox(&mut self.cfg.start_on_launch, "Atsidarius programai iškart Start (laukia žaidimo)");
         if ui.checkbox(&mut self.cfg.tray, "Ikona tray'uje (sumažinus slepiasi ten)").changed() {
@@ -304,112 +321,10 @@ impl App {
             });
         }
     }
-
-    fn twitch_running(&self) -> bool {
-        self.twitch.running.load(Ordering::SeqCst)
-    }
-
-    fn twitch_connect(&mut self, ctx: &egui::Context) {
-        if self.twitch_running() {
-            return;
-        }
-        self.cfg.save();
-        // The thread runs on its own; stopping it only sets a flag (it notices within seconds).
-        let _ = twitch::spawn(
-            self.cfg.twitch_client_id.clone(),
-            self.twitch.clone(),
-            self.alerts.clone(),
-            ctx.clone(),
-        );
-    }
-
-    fn twitch_ui(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let phase = self.twitch.phase();
-        let busy = self.twitch_running();
-        // Remember to reconnect next time once it works.
-        if matches!(phase, Phase::Live { .. }) && !self.cfg.twitch_auto {
-            self.cfg.twitch_auto = true;
-            self.cfg.save();
-        }
-
-        ui.horizontal(|ui| {
-            ui.label("Client ID");
-            ui.add_enabled(
-                !busy,
-                egui::TextEdit::singleline(&mut self.cfg.twitch_client_id)
-                    .hint_text("iš dev.twitch.tv/console")
-                    .password(true)
-                    .desired_width(ui.available_width()),
-            );
-        });
-
-        match &phase {
-            Phase::Off => {
-                ui.label("Neprisijungta.");
-            }
-            Phase::Code { user_code, uri } => {
-                ui.label("Patvirtink naršyklėje (atsidarė automatiškai) šiuo kodu:");
-                ui.label(RichText::new(user_code).size(26.0).strong().monospace());
-                if ui.link("Atidaryti dar kartą").clicked() {
-                    sys::open_url(uri);
-                }
-            }
-            Phase::Connecting => {
-                ui.label("Jungiamasi…");
-            }
-            Phase::Live { login, subscribed, failed } => {
-                ui.colored_label(OK, format!("● Prisijungta kaip {login} · {subscribed} įvykių tipai"));
-                for f in failed {
-                    ui.small(RichText::new(format!("⚠ {f}")).color(WARN));
-                }
-            }
-            Phase::Error(e) => {
-                ui.colored_label(WARN, e);
-            }
-        }
-
-        ui.horizontal(|ui| {
-            if busy {
-                if ui.button("Atsijungti").clicked() {
-                    self.twitch.stop.store(true, Ordering::SeqCst);
-                    self.cfg.twitch_auto = false;
-                    self.cfg.save();
-                }
-            } else {
-                let can = !self.cfg.twitch_client_id.trim().is_empty();
-                if ui.add_enabled(can, egui::Button::new("Prisijungti su Twitch")).clicked() {
-                    self.twitch_connect(&ctx);
-                }
-                if ui
-                    .button("Pamiršti paskyrą")
-                    .on_hover_text("Ištrina išsaugotą prisijungimą")
-                    .clicked()
-                {
-                    twitch::sign_out();
-                    self.cfg.twitch_auto = false;
-                    self.cfg.save();
-                }
-            }
-            if ui.button("Bandomasis alert'as").clicked() {
-                self.alerts.push(Alert {
-                    kind: Kind::Test,
-                    name: "GMark".into(),
-                    action: "This is a test alert!".into(),
-                    message: Some("Alerts are drawn on the capture card output.".into()),
-                });
-            }
-        });
-        let waiting = self.alerts.len();
-        if waiting > 0 && !self.running() {
-            ui.small(format!("{waiting} alert'ai laukia – jie rodomi tik kai projektorius veikia."));
-        }
-    }
 }
 
 impl Drop for App {
     fn drop(&mut self) {
-        self.twitch.stop.store(true, Ordering::SeqCst);
         self.stop();
         if self.cfg != self.saved {
             self.cfg.save();
@@ -420,9 +335,6 @@ impl Drop for App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if std::mem::take(&mut self.twitch_autostart) {
-            self.twitch_connect(&ctx);
-        }
         if std::mem::take(&mut self.start_hidden) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
@@ -455,7 +367,7 @@ impl eframe::App for App {
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(if running { 500 } else { 2000 }));
 
-        // Bottom: options, the button, status, Twitch.
+        // Bottom: options, the button, status.
         egui::Panel::bottom("controls").show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             ui.add_space(6.0);
@@ -495,14 +407,10 @@ impl eframe::App for App {
             };
             ui.label(line);
             if running {
-                let fps = self.shared.fps.load(Ordering::Relaxed);
-                let dropped = self.shared.dropped.load(Ordering::Relaxed);
-                let ms = self.shared.latency_us.load(Ordering::Relaxed) as f32 / 1000.0;
-                ui.label(RichText::new(format!("{fps} fps · praleista {dropped}/s · vėlavimas {ms:.1} ms")).monospace())
-                    .on_hover_text(
-                        "fps: nauji žaidimo kadrai per sekundę. Praleista: kadrai, kuriuos pakeitė naujesnis dar nenupiešus. \
+                ui.label(RichText::new(self.shared.stats()).monospace()).on_hover_text(
+                    "fps: nauji žaidimo kadrai per sekundę. Praleista: kadrai, kuriuos pakeitė naujesnis dar nenupiešus. \
                          Vėlavimas: nuo kadro užfiksavimo iki jo nupiešimo išvestyje.",
-                    );
+                );
             }
             let prio = match self.gpu_priority {
                 Some(p) => format!("GPU prioritetas: {p}"),
@@ -510,10 +418,6 @@ impl eframe::App for App {
             };
             ui.small(RichText::new(prio).color(if self.gpu_priority.is_some() { Color32::GRAY } else { WARN }));
 
-            ui.separator();
-            egui::CollapsingHeader::new(RichText::new("Twitch alert'ai").strong())
-                .default_open(true)
-                .show(ui, |ui| self.twitch_ui(ui));
             ui.add_space(4.0);
         });
 
@@ -569,7 +473,8 @@ impl eframe::App for App {
                             let selected = self.game == Some(w.hwnd);
                             let last = Some(&w.exe) == self.cfg.last_exe.as_ref();
                             let text = RichText::new(format!("{}{}\n{}", if last { "★ " } else { "" }, w.title, w.exe));
-                            let r = ui.add_sized([ui.available_width(), 34.0], egui::Button::selectable(selected, text));
+                            // `min_size`, not `add_sized`: that one centres the text.
+                            let r = ui.add(egui::Button::selectable(selected, text).min_size(vec2(ui.available_width(), 34.0)));
                             if r.clicked() {
                                 self.game = Some(w.hwnd);
                             }

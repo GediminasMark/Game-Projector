@@ -28,6 +28,29 @@ impl CaptureMode {
     }
 }
 
+/// Where the in-game box goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Corner {
+    TopLeft,
+    #[default]
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Corner {
+    pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Corner::TopLeft => "Viršus, kairė",
+            Corner::TopRight => "Viršus, dešinė",
+            Corner::BottomLeft => "Apačia, kairė",
+            Corner::BottomRight => "Apačia, dešinė",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -39,10 +62,6 @@ pub struct Config {
     pub cursor: bool,
     /// Minimise this window after Start.
     pub minimize_on_start: bool,
-    /// Client ID of your app from dev.twitch.tv/console (a Public client).
-    pub twitch_client_id: String,
-    /// Connect to Twitch when the app starts (set after the first successful sign-in).
-    pub twitch_auto: bool,
     pub capture_mode: CaptureMode,
     /// Window capture: only the game's client area, without title bar and borders.
     pub client_only: bool,
@@ -52,6 +71,9 @@ pub struct Config {
     pub crop: Crop,
     /// Tray icon; minimising hides the window to the tray.
     pub tray: bool,
+    /// The in-game box (fps, latency) over the game, only for the player.
+    pub hud: bool,
+    pub hud_corner: Corner,
     /// Start projecting (waiting for `last_exe`) as soon as the app opens.
     pub start_on_launch: bool,
     /// Update from GitHub Releases (CI builds only).
@@ -67,14 +89,14 @@ impl Default for Config {
             output_device: None,
             cursor: false,
             minimize_on_start: true,
-            twitch_client_id: String::new(),
-            twitch_auto: false,
             capture_mode: CaptureMode::Auto,
             client_only: true,
             hdr: true,
             scale: Scale::Fit,
             crop: Crop::default(),
             tray: true,
+            hud: false,
+            hud_corner: Corner::default(),
             start_on_launch: false,
             auto_update: true,
             github_token: String::new(),

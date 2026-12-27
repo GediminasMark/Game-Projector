@@ -9,8 +9,8 @@
 //! the monitor when the game is fullscreen; SDR or HDR) and re-attaches when that changed.
 //! Runs on its own thread with its own window.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -38,62 +38,10 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, PCSTR, Result, w};
 
-use crate::alerts::Queue;
 use crate::config::CaptureMode;
-use crate::layout::{self, Crop, Scale};
-use crate::overlay::Overlay;
+use crate::layout;
+pub use crate::shared::{Opts, Params, Shared};
 use crate::sys;
-
-/// Settings the UI can change while the projector runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Opts {
-    pub mode: CaptureMode,
-    pub client_only: bool,
-    pub hdr: bool,
-    pub cursor: bool,
-    pub scale: Scale,
-    pub crop: Crop,
-}
-
-/// What the UI and the projector thread share.
-#[derive(Default)]
-pub struct Shared {
-    pub stop: AtomicBool,
-    pub running: AtomicBool,
-    /// New frames captured and presented in the last second (the game's fps).
-    pub fps: AtomicU32,
-    /// Captured frames in the last second that were replaced by a newer one before we drew them.
-    pub dropped: AtomicU32,
-    /// Average time from the frame's capture to our draw in the last second, in microseconds.
-    pub latency_us: AtomicU32,
-    pub status: Mutex<String>,
-    pub opts: Mutex<Opts>,
-}
-
-impl Shared {
-    pub fn set_status(&self, s: impl Into<String>) {
-        if let Ok(mut st) = self.status.lock() {
-            *st = s.into();
-        }
-    }
-
-    fn opts(&self) -> Opts {
-        self.opts.lock().map(|o| *o).unwrap_or_default()
-    }
-}
-
-pub struct Params {
-    /// The game's executable, to find its window again after it closes.
-    pub exe: String,
-    /// The window picked in the list, used first while it's alive.
-    pub hint: Option<usize>,
-    pub left: i32,
-    pub top: i32,
-    pub width: i32,
-    pub height: i32,
-    /// Twitch alerts to draw over the game.
-    pub alerts: Arc<Queue>,
-}
 
 pub fn spawn(p: Params, shared: Arc<Shared>, ui: eframe::egui::Context) -> JoinHandle<()> {
     shared.stop.store(false, Ordering::SeqCst);
@@ -106,6 +54,7 @@ pub fn spawn(p: Params, shared: Arc<Shared>, ui: eframe::egui::Context) -> JoinH
                 Ok(reason) => shared.set_status(reason),
                 Err(e) => shared.set_status(format!("Klaida: {}", e.message())),
             }
+            shared.game.store(0, Ordering::Relaxed);
             shared.fps.store(0, Ordering::Relaxed);
             shared.dropped.store(0, Ordering::Relaxed);
             shared.latency_us.store(0, Ordering::Relaxed);
@@ -272,8 +221,8 @@ fn make_frame(device: &ID3D11Device, width: u32, height: u32, format: DXGI_FORMA
 
 /// Capture frame pool size: room for the frame we're copying plus ones arriving meanwhile.
 const BUFFERS: i32 = 3;
-/// Longest sleep without a new frame (redraws for the alert animation): ~60 Hz.
-const IDLE_MS: u32 = 16;
+/// Longest sleep without a new frame: how soon Stop and changed settings take effect.
+const IDLE_MS: u32 = 50;
 /// How often to re-check the game window, fullscreen state and HDR.
 const CHECK: Duration = Duration::from_secs(1);
 
@@ -435,15 +384,6 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
         let mut rtv = None;
         device.CreateRenderTargetView(&back, None, Some(&mut rtv))?;
         let rtv = rtv.ok_or_else(fail)?;
-        // Alert banners on top (without them the projector still runs).
-        let mut overlay_note = String::new();
-        let mut overlay = match Overlay::new(&dxgi, &swap, p.width, p.height) {
-            Ok(o) => Some(o),
-            Err(e) => {
-                overlay_note = format!(" · alert'ai išjungti: {}", e.message());
-                None
-            }
-        };
 
         // Pipeline: one fullscreen triangle sampling our frame copy.
         let vs_blob = compile(PCSTR(c"vs".as_ptr().cast()), PCSTR(c"vs_5_0".as_ptr().cast()))?;
@@ -491,8 +431,8 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
         ui.request_repaint();
 
         let reason = loop {
-            // Sleep until a new frame (or a window message); the timeout keeps alert animations
-            // moving while the game picture is static.
+            // Sleep until a new frame (or a window message); the timeout picks up Stop
+            // and changed settings while the game picture is static.
             let _ = MsgWaitForMultipleObjects(Some(&[arrived.0]), false, IDLE_MS, QS_ALLINPUT);
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = TranslateMessage(&msg);
@@ -515,6 +455,7 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
                 if game.is_none() {
                     game = sys::find_window(&p.exe);
                 }
+                shared.game.store(game.unwrap_or(0), Ordering::Relaxed);
                 match game {
                     Some(g) => {
                         let w = want(g, &opts);
@@ -522,7 +463,7 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
                             cap = None;
                             match attach(&winrt_device, w, opts.cursor, &arrived) {
                                 Ok(c) => {
-                                    shared.set_status(format!("{}{overlay_note}", describe(&w)));
+                                    shared.set_status(describe(&w));
                                     cap = Some(c);
                                 }
                                 Err(e) => shared.set_status(format!("Nepavyko pradėti fiksavimo: {}", e.message())),
@@ -534,7 +475,7 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
                             None
                         };
                     }
-                    None => shared.set_status(format!("Laukiama žaidimo ({})…{overlay_note}", p.exe)),
+                    None => shared.set_status(format!("Laukiama žaidimo ({})…", p.exe)),
                 }
                 ui.request_repaint();
             }
@@ -602,11 +543,7 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
                 }
             }
 
-            // Draw. Direct2D shares this device and leaves its own state behind: reset what we rely on.
-            context.IASetInputLayout(None);
-            context.OMSetBlendState(None, None, u32::MAX);
-            context.OMSetDepthStencilState(None, 0);
-            context.RSSetState(None);
+            // Draw. Present unbinds the back buffer: bind it every time.
             context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
             context.ClearRenderTargetView(&rtv, &[0.0, 0.0, 0.0, 1.0]);
             if let Some(fr) = &frame {
@@ -635,14 +572,6 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
                 context.PSSetShaderResources(0, Some(&[Some(fr.srv.clone())]));
                 context.PSSetSamplers(0, Some(&[if at.point { point.clone() } else { linear.clone() }]));
                 context.Draw(3, 0);
-            }
-            if let Some(o) = overlay.as_mut()
-                && let Err(e) = o.draw(&p.alerts)
-            {
-                // A lost device or similar: keep projecting, stop drawing alerts.
-                overlay_note = format!(" · alert'ai išjungti: {}", e.message());
-                overlay = None;
-                last_check = None;
             }
             // Don't wait for vsync: DWM shows the newest presented frame at the output's next refresh.
             let hr = swap.Present(0, DXGI_PRESENT(0));
