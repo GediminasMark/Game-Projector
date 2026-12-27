@@ -1,6 +1,6 @@
 # Game Projector – tikslai, kas padaryta, kas liko
 
-> Atnaujinta 2026-12-27. Šį failą atnaujink kartu su kiekvienu reikšmingu pakeitimu (tame pačiame commit'e).
+> Atnaujinta 2026-12-28. Šį failą atnaujink kartu su kiekvienu reikšmingu pakeitimu (tame pačiame commit'e).
 > Techninės detalės agentams yra [`CLAUDE.md`](../CLAUDE.md), naudojimas – [`README.md`](../README.md).
 
 ## 1. Kam tai
@@ -54,19 +54,24 @@ Dual-PC stream setup'as Windows'e. Ant gaming PC žaidžiama, o antras GPU išė
 - `install.ps1`: pirmas įdiegimas iš naujausio release'o, Start meniu nuoroda.
 - Projektas perkeltas iš `GameCapture` į `Game-Projector` su git istorija.
 
+### 2026-12-28 – GitHub repo
+- Sukurtas viešas repo [`GediminasMark/Game-Projector`](https://github.com/GediminasMark/Game-Projector). Pirmas CI praėjo, išleistas `build-1`.
+- `firmware/*/build/` išimtas iš git ir įtrauktas į `.gitignore` (failai lieka tik diske; senoje istorijoje jie tebėra).
+
 ## 5. Kas patikrinta ir kas ne
 
 | Patikrinta | Nepatikrinta |
 |---|---|
 | Kompiliuojasi ir praeina clippy `x86_64-pc-windows-msvc` (tipų patikra iš Linux/Mac) | **Programa dar nė karto nepaleista tikrame Windows** |
 | `alerts.rs` ir `layout.rs` unit testai | Twitch prisijungimas su tikru Client ID ir tikri įvykiai |
-| Clippy praeina su CI kintamaisiais (`GP_REPO`, `GP_BUILD`) ir be jų | GitHub Actions dar nė karto nepaleistas (repo dar nesukurtas) |
+| Clippy praeina su CI kintamaisiais (`GP_REPO`, `GP_BUILD`) ir be jų | `install.ps1` tikrame Windows |
+| GitHub Actions: fmt, clippy, testai, release build ir `build-1` publikavimas (`windows-latest`) | |
 | | Savaiminis atnaujinimas (parsisiuntimas, exe keitimas, persikrovimas) |
 | | HDR, Auto režimas, tray ir autostart su tikrais žaidimais |
 
 ## 6. Kas liko (eilės tvarka)
 
-1. **Sukurti GitHub repo ir push'inti** (savininkas): `gh repo create Game-Projector --public --source . --push`. Tada CI turi tapti žalias, ir atsiras `build-1`.
+1. ~~Sukurti GitHub repo ir push'inti~~ – padaryta 2026-12-28, CI žalias, `build-1` išleistas.
 2. **Įdiegti Windows'e** per `install.ps1` ir **pirmas tikras paleidimas.** Patikrinti: žaidimų sąrašą, ar išvestis atsiranda tinkamame monitoriuje tinkamu dydžiu, fps, ar neperima fokuso, bandomąjį alert'ą, tray ir autostart.
 3. **Patikrinti atnaujinimą:** padaryti nedidelį pakeitimą → push → `build-2` → programa turi atsinaujinti pati.
 4. **Twitch:** užregistruoti Public app'ą dev.twitch.tv ir pirmą kartą prisijungti.
@@ -76,7 +81,6 @@ Dual-PC stream setup'as Windows'e. Ant gaming PC žaidžiama, o antras GPU išė
 ## 7. Atviri klausimai savininkui
 
 - **Twitch:** palikti tik alert'us ant išvesties, ar pridėti **in-game overlay** savininkui (žiūrovų skaičius, chat'as per `channel.chat.message` ir įvykiai)? Tai būtų click-through topmost langas žaidimo monitoriuje su `WDA_EXCLUDEFROMCAPTURE`, be DLL injection. O gal Twitch visai išimti?
-- **Repo:** public ar private? Private reikia token'o (įvesti `install.ps1 -Token` arba nustatymuose).
 - **Alert'ų kalba:** dabar angliška (`alerts.rs::from_event`).
 
 ## 8. Taisyklės agentams (trumpai)

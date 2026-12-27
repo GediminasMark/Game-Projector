@@ -41,8 +41,8 @@ Kiekvienas push'as į `main` GitHub'e sukompiliuoja exe ir išleidžia jį kaip 
 Pirmas įdiegimas Windows'e (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/<savininkas>/<repo>/main/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File install.ps1 -Repo <savininkas>/<repo>
+irm https://raw.githubusercontent.com/GediminasMark/Game-Projector/main/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1 -Repo GediminasMark/Game-Projector
 ```
 
 Programa įdiegiama į `%LOCALAPPDATA%\Programs\GameProjector` ir atsiranda Start meniu. Nustatymuose įjunk **Paleisti kartu su Windows**.

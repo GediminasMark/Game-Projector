@@ -19,8 +19,8 @@ all in `src/alerts.rs::from_event`).
 is done, what is verified and what is not, the ordered to-do list and open questions to the owner.
 Update its sections 4–7 in the same commit as your change.
 
-In short (2026-12-27): type-checks and passes clippy for `x86_64-pc-windows-msvc`, unit tests pass,
-but it has **never been run on real Windows**, the GitHub repo/CI has not run yet, Twitch is untested
+In short (2026-12-28): type-checks and passes clippy for `x86_64-pc-windows-msvc`, unit tests pass,
+but it has **never been run on real Windows**, CI is green and publishes releases (public repo `GediminasMark/Game-Projector`), Twitch is untested
 against the live API.
 
 ## Architecture
