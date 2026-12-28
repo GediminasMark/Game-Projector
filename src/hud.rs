@@ -1,5 +1,5 @@
 //! The owner's in-game box: over the game's corner, a header (live, viewers, who is in the chat,
-//! fps, latency) and the last chat messages as cards that slide in and fade out.
+//! fps, latency) and the last chat messages and events as cards that slide in and fade out.
 //!
 //! It's an ordinary topmost window of ours: nothing is loaded into the game (anti-cheat), clicks go
 //! through it and it never takes focus. It isn't hidden from capture either: window capture of the
@@ -61,6 +61,12 @@ const PAD_Y: f32 = 8.0;
 const RADIUS: f32 = 10.0;
 const SMALL: f32 = 12.5;
 const NORMAL: f32 = 14.5;
+/// Events are smaller than chat messages.
+const EVENT_PAD_Y: f32 = 4.0;
+
+fn pad_y(line: &Line) -> f32 {
+    if line.event.is_some() { EVENT_PAD_Y } else { PAD_Y }
+}
 
 const PANEL: [u8; 3] = [0x12, 0x12, 0x18];
 const WHITE: [u8; 3] = [0xF4, 0xF4, 0xF8];
@@ -371,7 +377,8 @@ impl Text {
     /// `name  message`, the name in bold; returns the name's range too.
     fn chat(&self, line: &Line) -> Result<(IDWriteTextLayout, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE)> {
         let width = (WIDTH - 2.0 * PAD_X) * self.scale;
-        let (layout, mut metrics) = self.layout(&format!("{}  {}", line.name, line.text), NORMAL, DWRITE_FONT_WEIGHT_NORMAL, width)?;
+        let size = if line.event.is_some() { SMALL } else { NORMAL };
+        let (layout, mut metrics) = self.layout(&format!("{}  {}", line.name, line.text), size, DWRITE_FONT_WEIGHT_NORMAL, width)?;
         let name = DWRITE_TEXT_RANGE {
             startPosition: 0,
             length: line.name.encode_utf16().count() as u32,
@@ -415,7 +422,7 @@ impl Painter {
     fn step(&mut self, now: Instant, lines: &[Line], corner: Corner) -> bool {
         let (text, scale) = (&self.text, self.scale);
         self.stack.step(now, lines, !corner.is_top(), GAP * scale, |l| {
-            text.chat(l).map(|(_, m, _)| m.height).unwrap_or(NORMAL * scale) + 2.0 * PAD_Y * scale
+            text.chat(l).map(|(_, m, _)| m.height).unwrap_or(NORMAL * scale) + 2.0 * pad_y(l) * scale
         })
     }
 
@@ -429,8 +436,8 @@ impl Painter {
         unsafe { self.target.CreateSolidColorBrush(&color, None) }
     }
 
-    /// A rounded see-through panel with a faint edge.
-    fn panel(&self, x: f32, y: f32, width: f32, height: f32, alpha: f32) -> Result<()> {
+    /// A rounded see-through panel with a faint edge; events have their accent colour.
+    fn panel(&self, x: f32, y: f32, width: f32, height: f32, accent: Option<[u8; 3]>, alpha: f32) -> Result<()> {
         let radius = RADIUS * self.scale;
         let shape = |inset: f32| D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
@@ -442,10 +449,16 @@ impl Painter {
             radiusX: radius,
             radiusY: radius,
         };
+        let edge = match accent {
+            Some(color) => self.brush(color, 0.9 * alpha)?,
+            None => self.brush([0xFF; 3], 0.10 * alpha)?,
+        };
         unsafe {
             self.target.FillRoundedRectangle(&shape(0.0), &self.brush(PANEL, 0.78 * alpha)?);
-            self.target
-                .DrawRoundedRectangle(&shape(0.5), &self.brush([0xFF; 3], 0.10 * alpha)?, 1.0, None);
+            if let Some(color) = accent {
+                self.target.FillRoundedRectangle(&shape(0.0), &self.brush(color, 0.45 * alpha)?);
+            }
+            self.target.DrawRoundedRectangle(&shape(0.5), &edge, 1.0, None);
         }
         Ok(())
     }
@@ -498,7 +511,7 @@ impl Painter {
         };
         let left = if corner.is_left() { 0.0 } else { width - header_width };
         let top = if corner.is_top() { 0.0 } else { height - header_height };
-        self.panel(left, top, header_width, header_height, 1.0)?;
+        self.panel(left, top, header_width, header_height, None, 1.0)?;
         let text_top = top + PAD_Y * s;
         let stats_color = if header.fps == 0 { WARN } else { MUTED };
         self.write(
@@ -542,11 +555,11 @@ impl Painter {
             let (layout, size, name) = self.text.chat(&c.line)?;
             let card_width = size.width + 2.0 * PAD_X * s;
             let x = slide + if corner.is_left() { 0.0 } else { width - card_width };
-            self.panel(x, y, card_width, c.height, c.alpha)?;
+            self.panel(x, y, card_width, c.height, c.line.event, c.alpha)?;
             unsafe {
                 layout.SetDrawingEffect(&self.brush(c.line.color, c.alpha)?, name)?;
             }
-            self.write(&layout, x + PAD_X * s, y + PAD_Y * s, &self.brush(WHITE, c.alpha)?);
+            self.write(&layout, x + PAD_X * s, y + pad_y(&c.line) * s, &self.brush(WHITE, c.alpha)?);
         }
         Ok(())
     }
@@ -582,7 +595,8 @@ impl Painter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::line;
+    use crate::chat::{from_event, line};
+    use serde_json::json;
 
     /// Draws the box for real and leaves `target/hud-*.ppm` to look at (CI keeps them).
     #[test]
@@ -605,6 +619,16 @@ mod tests {
                 "Šitas žaidimas labai geras, o ši žinutė ilga ir turi netilpti į vieną eilutę 🔥",
             ));
             feed.push(line("ona", "", "gg"));
+            for (kind, e) in [
+                ("channel.follow", json!({"user_name": "Petras"})),
+                ("channel.cheer", json!({"user_name": "Ona", "bits": 100})),
+                (
+                    "channel.raid",
+                    json!({"from_broadcaster_user_name": "Kitas_Streameris", "viewers": 42}),
+                ),
+            ] {
+                feed.push(from_event(kind, &e).unwrap());
+            }
             let mut p = Painter::new(scale).unwrap();
             let lines = feed.recent(60, MAX_CARDS);
             let mut now = Instant::now();

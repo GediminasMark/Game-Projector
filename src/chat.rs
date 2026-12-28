@@ -1,5 +1,5 @@
-//! What Twitch tells us, for the in-game box and the control window: recent chat messages, the
-//! viewer count and who is in the chat. Platform-independent.
+//! What Twitch tells us, for the in-game box and the control window: recent chat messages and
+//! events (follows, subs, bits, raids…), the viewer count and who is in the chat. Platform-independent.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -11,6 +11,8 @@ use serde_json::Value;
 const KEEP: usize = 50;
 /// Longest message shown, in characters.
 const MAX_CHARS: usize = 200;
+/// Events shown at once, on top of the chat messages (a busy chat must not push them out).
+const MAX_EVENTS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
@@ -19,6 +21,8 @@ pub struct Line {
     /// The chatter's colour, made readable on a dark background.
     pub color: [u8; 3],
     pub text: String,
+    /// Something happened (not a chat message): its accent colour.
+    pub event: Option<[u8; 3]>,
 }
 
 #[derive(Default)]
@@ -64,16 +68,25 @@ impl Feed {
         }
     }
 
-    /// The last `max` messages not older than `secs`, oldest first.
+    /// The last `max` messages and the last few events not older than `secs`, oldest first.
     pub fn recent(&self, secs: u32, max: usize) -> Vec<Line> {
         let Ok(s) = self.state.lock() else { return Vec::new() };
         let age = Duration::from_secs(secs.into());
+        let (mut messages, mut events) = (0, 0);
         let mut out: Vec<Line> = s
             .lines
             .iter()
             .rev()
             .take_while(|l| l.at.elapsed() < age)
-            .take(max)
+            .filter(|l| {
+                let (count, max) = if l.event.is_some() {
+                    (&mut events, MAX_EVENTS)
+                } else {
+                    (&mut messages, max)
+                };
+                *count += 1;
+                *count <= max
+            })
             .cloned()
             .collect();
         out.reverse();
@@ -105,12 +118,45 @@ impl Feed {
     }
 }
 
-/// A `channel.chat.message` event as a line.
-pub fn from_event(e: &Value) -> Option<Line> {
-    let name = e.get("chatter_user_name")?.as_str()?;
-    let text = e.pointer("/message/text")?.as_str()?;
-    let color = e.get("color").and_then(|c| c.as_str()).unwrap_or_default();
-    Some(line(name, color, text))
+/// An EventSub notification (subscription type, event) as a line. All the texts are
+/// here; events are only a few words: just that something happened.
+pub fn from_event(kind: &str, e: &Value) -> Option<Line> {
+    let str_at = |path: &str| e.pointer(path).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let num_at = |path: &str| e.pointer(path).and_then(|x| x.as_i64()).unwrap_or(0);
+    // Empty for anonymous gifts and cheers.
+    let user = str_at("/user_name").unwrap_or("Anonimas");
+    Some(match kind {
+        "channel.chat.message" => line(
+            str_at("/chatter_user_name")?,
+            str_at("/color").unwrap_or_default(),
+            str_at("/message/text")?,
+        ),
+        "channel.follow" => event(user, 0x1E88E5, "❤️ seka"),
+        // Gifted subs arrive once per recipient: the gift event announces them together.
+        "channel.subscribe" if e.get("is_gift").and_then(|x| x.as_bool()) == Some(true) => return None,
+        "channel.subscribe" => event(user, 0x9B59B6, "⭐ sub"),
+        "channel.subscription.message" => event(user, 0x9B59B6, &format!("⭐ sub, {} mėn.", num_at("/cumulative_months"))),
+        "channel.subscription.gift" => event(user, 0xE84393, &format!("🎁 dovanojo sub: {}", num_at("/total").max(1))),
+        "channel.cheer" => event(user, 0xF39C12, &format!("💎 {} bits", num_at("/bits"))),
+        "channel.raid" => event(
+            str_at("/from_broadcaster_user_name").unwrap_or("Kažkas"),
+            0xE74C3C,
+            &format!("🚀 raidas, žiūrovų: {}", num_at("/viewers")),
+        ),
+        "channel.channel_points_custom_reward_redemption.add" => {
+            event(user, 0x16A085, &format!("✨ {}", str_at("/reward/title").unwrap_or("taškų prizas")))
+        }
+        _ => return None,
+    })
+}
+
+/// Something happened: a line with an accent (`0xRRGGBB`).
+fn event(name: &str, accent: u32, text: &str) -> Line {
+    let [_, r, g, b] = accent.to_be_bytes();
+    Line {
+        event: Some([r, g, b]),
+        ..line(name, "#FFFFFF", text)
+    }
 }
 
 /// `color`: `#RRGGBB`, or empty when the chatter never picked one.
@@ -126,6 +172,7 @@ pub fn line(name: &str, color: &str, text: &str) -> Line {
         name: name.into(),
         color: readable(color),
         text,
+        event: None,
     }
 }
 
@@ -150,14 +197,71 @@ mod tests {
 
     #[test]
     fn event_becomes_a_line() {
-        let l = from_event(&json!({
-            "chatter_user_name": "Jonas",
-            "color": "#FFFFFF",
-            "message": { "text": "labas\n  visiems" },
-        }))
+        let chat = "channel.chat.message";
+        let l = from_event(
+            chat,
+            &json!({
+                "chatter_user_name": "Jonas",
+                "color": "#FFFFFF",
+                "message": { "text": "labas\n  visiems" },
+            }),
+        )
         .unwrap();
         assert_eq!((l.name.as_str(), l.text.as_str(), l.color), ("Jonas", "labas visiems", [255; 3]));
-        assert!(from_event(&json!({ "message": { "text": "x" } })).is_none());
+        assert!(from_event(chat, &json!({ "message": { "text": "x" } })).is_none());
+    }
+
+    #[test]
+    fn events_have_texts() {
+        let text = |kind: &str, e: Value| from_event(kind, &e).map(|l| (l.name, l.text, l.event.is_some()));
+        let is = |name: &str, text: &str| Some((name.to_string(), text.to_string(), true));
+        assert_eq!(text("channel.follow", json!({"user_name": "A"})), is("A", "❤️ seka"));
+        assert_eq!(text("channel.subscribe", json!({"user_name": "A", "is_gift": true})), None);
+        assert_eq!(
+            text("channel.subscribe", json!({"user_name": "A", "is_gift": false, "tier": "1000"})),
+            is("A", "⭐ sub")
+        );
+        assert_eq!(
+            text(
+                "channel.subscription.message",
+                json!({"user_name": "A", "cumulative_months": 7, "tier": "2000", "message": {"text": "hi "}})
+            ),
+            is("A", "⭐ sub, 7 mėn.")
+        );
+        assert_eq!(
+            text(
+                "channel.subscription.gift",
+                json!({"user_name": null, "is_anonymous": true, "total": 5, "tier": "1000"})
+            ),
+            is("Anonimas", "🎁 dovanojo sub: 5")
+        );
+        assert_eq!(
+            text("channel.cheer", json!({"user_name": "B", "bits": 100, "message": "gg"})),
+            is("B", "💎 100 bits")
+        );
+        assert_eq!(
+            text("channel.raid", json!({"from_broadcaster_user_name": "C", "viewers": 42})),
+            is("C", "🚀 raidas, žiūrovų: 42")
+        );
+        assert_eq!(
+            text(
+                "channel.channel_points_custom_reward_redemption.add",
+                json!({"user_name": "D", "user_input": "", "reward": {"title": "Hydrate"}})
+            ),
+            is("D", "✨ Hydrate")
+        );
+        assert_eq!(text("channel.unknown", json!({})), None);
+    }
+
+    #[test]
+    fn a_busy_chat_keeps_events() {
+        let f = Feed::default();
+        f.push(event("A", 0xFF0000, "sub"));
+        for i in 0..10 {
+            f.push(line("a", "", &i.to_string()));
+        }
+        let texts: Vec<_> = f.recent(20, 2).into_iter().map(|l| l.text).collect();
+        assert_eq!(texts, ["sub", "8", "9"]);
     }
 
     #[test]

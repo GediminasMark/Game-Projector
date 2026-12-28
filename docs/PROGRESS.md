@@ -58,7 +58,7 @@ Dual-PC stream setup'as Windows'e. Ant gaming PC žaidžiama, o antras GPU išė
 - **Twitch alert'ai išimti** (`twitch.rs`, `alerts.rs`, `overlay.rs`, DPAPI, Direct2D, `tungstenite`): savininkas alert'us rodo per OBS stream PC.
 - Žaidimų sąrašo tekstas sulygiuotas kairėje.
 - **Langelis virš žaidimo** (`src/hud.rs`, nustatymuose, numatytai išjungtas): LIVE ir žiūrovų skaičius, kas chat'e, fps ir vėlavimas, Twitch chat'o žinutės (numatytai 20 s) su animacijomis. Atskiras langas, į žaidimą nesikiša, nuo fiksavimo neslepiamas. Kai įjungtas, Auto fiksuoja tik žaidimo langą.
-- **Twitch** grįžo tik langeliui: chat'as (EventSub), žiūrovai ir chat'o dalyviai (Helix kas 30 s). Alert'ų nėra.
+- **Twitch** grįžo tik langeliui: chat'as (EventSub), žiūrovai ir chat'o dalyviai (Helix kas 30 s). Follow, sub, gift, bits, raid ir channel points matosi langelyje kaip mažos spalvotos kortelės (tik savininkui, žiūrovams alert'us rodo OBS).
 
 ## 5. Kas patikrinta ir kas ne
 

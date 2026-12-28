@@ -1,5 +1,5 @@
 //! Twitch: sign in with the Device Code flow (the app shows a code, you approve it in the browser),
-//! then read the channel's chat over an EventSub WebSocket and ask every half a minute how many
+//! then read the channel's chat and events (follows, subs, bits, raids…) over an EventSub WebSocket and ask every half a minute how many
 //! watch and who is in the chat. Everything lands in `chat::Feed`.
 //!
 //! One background thread does everything: sign in (or reuse/refresh the saved token), connect,
@@ -27,8 +27,9 @@ use crate::chat::{self, Feed};
 /// not a secret. Public clients have no secret.
 const CLIENT_ID: &str = "om4omgf5f7ycfs93ewc05o2zybut5g";
 
-/// Read the chat; see who is in it.
-const SCOPES: &str = "user:read:chat moderator:read:chatters";
+/// Read the chat; see who is in it; follows, subs, bits, channel points (raids need none).
+const SCOPES: &str =
+    "user:read:chat moderator:read:chatters moderator:read:followers channel:read:subscriptions bits:read channel:read:redemptions";
 
 const HELIX: &str = "https://api.twitch.tv/helix";
 /// How often to ask for the viewer count and the people in the chat.
@@ -49,7 +50,7 @@ pub enum Phase {
     Connecting,
     Live {
         login: String,
-        /// Why the viewer count or the people may be out of date.
+        /// Why the viewer count or the people may be out of date, or which events won't come.
         problem: Option<String>,
     },
     /// Trying again shortly.
@@ -395,15 +396,39 @@ fn helix(http: &ureq::Agent, tokens: &mut Option<Tokens>, path: &str, body: Opti
     }
 }
 
-/// The chat's messages go to this session.
-fn subscribe(http: &ureq::Agent, tokens: &mut Option<Tokens>, me: &Me, session_id: &str) -> Res<()> {
-    let body = json!({
-        "type": "channel.chat.message",
-        "version": "1",
-        "condition": { "broadcaster_user_id": me.id, "user_id": me.id },
-        "transport": { "method": "websocket", "session_id": session_id },
-    });
-    helix(http, tokens, "/eventsub/subscriptions", Some(&body)).map(|_| ())
+/// The chat and the events go to this session. Fails without the chat; events that can't be had
+/// are returned (channel points, for one, need an Affiliate channel).
+fn subscribe(http: &ureq::Agent, tokens: &mut Option<Tokens>, me: &Me, session_id: &str) -> Res<Vec<&'static str>> {
+    let id = &me.id;
+    let mut add = |kind: &str, version: &str, condition: Value| {
+        let body = json!({
+            "type": kind,
+            "version": version,
+            "condition": condition,
+            "transport": { "method": "websocket", "session_id": session_id },
+        });
+        helix(http, tokens, "/eventsub/subscriptions", Some(&body))
+    };
+    add("channel.chat.message", "1", json!({ "broadcaster_user_id": id, "user_id": id }))?;
+    let own = json!({ "broadcaster_user_id": id });
+    let events = [
+        (
+            "follow",
+            "channel.follow",
+            "2",
+            json!({ "broadcaster_user_id": id, "moderator_user_id": id }),
+        ),
+        ("sub", "channel.subscribe", "1", own.clone()),
+        ("resub", "channel.subscription.message", "1", own.clone()),
+        ("gift", "channel.subscription.gift", "1", own.clone()),
+        ("bits", "channel.cheer", "1", own.clone()),
+        ("raid", "channel.raid", "1", json!({ "to_broadcaster_user_id": id })),
+        ("taškai", "channel.channel_points_custom_reward_redemption.add", "1", own),
+    ];
+    Ok(events
+        .into_iter()
+        .filter_map(|(name, kind, version, condition)| add(kind, version, condition).err().map(|_| name))
+        .collect())
 }
 
 /// Ask for the viewer count and who is in the chat.
@@ -432,7 +457,8 @@ fn poll(http: &ureq::Agent, tokens: &mut Option<Tokens>, me: &Me, feed: &Feed) -
 fn session(http: &ureq::Agent, tokens: &mut Option<Tokens>, me: &Me, tw: &Twitch, ui: &eframe::egui::Context) -> Res<()> {
     let mut ws = connect(EVENTSUB_URL)?;
     let session_id = welcome(&mut ws)?;
-    subscribe(http, tokens, me, &session_id)?;
+    let missing = subscribe(http, tokens, me, &session_id)?;
+    let missing = (!missing.is_empty()).then(|| format!("Twitch neduoda: {}", missing.join(", ")));
     let mut polled: Option<Instant> = None;
 
     loop {
@@ -442,7 +468,7 @@ fn session(http: &ureq::Agent, tokens: &mut Option<Tokens>, me: &Me, tw: &Twitch
         }
         // Keepalives come every 10 s, so this is reached often enough.
         if polled.is_none_or(|t| t.elapsed() >= POLL) {
-            let problem = poll(http, tokens, me, &tw.feed).err();
+            let problem = poll(http, tokens, me, &tw.feed).err().or_else(|| missing.clone());
             tw.set(
                 Phase::Live {
                     login: me.login.clone(),
@@ -455,7 +481,8 @@ fn session(http: &ureq::Agent, tokens: &mut Option<Tokens>, me: &Me, tw: &Twitch
         let v = next(&mut ws)?;
         match message_type(&v) {
             "notification" => {
-                if let Some(line) = v.pointer("/payload/event").and_then(chat::from_event) {
+                let kind = v.pointer("/payload/subscription/type").and_then(|x| x.as_str()).unwrap_or_default();
+                if let Some(line) = v.pointer("/payload/event").and_then(|e| chat::from_event(kind, e)) {
                     tw.feed.push(line);
                     ui.request_repaint();
                 }
@@ -474,7 +501,7 @@ fn session(http: &ureq::Agent, tokens: &mut Option<Tokens>, me: &Me, tw: &Twitch
             }
             "revocation" => {
                 let why = v.pointer("/payload/subscription/status").and_then(|x| x.as_str()).unwrap_or("?");
-                return Err(format!("Twitch atšaukė chat'o prenumeratą ({why})"));
+                return Err(format!("Twitch atšaukė prenumeratą ({why})"));
             }
             _ => {} // session_keepalive
         }

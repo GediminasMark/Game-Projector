@@ -426,6 +426,10 @@ impl App {
                     "#1E88E5",
                     "Bandomoji žinutė 😀 taip atrodys chat'as virš žaidimo",
                 ));
+                let follow = serde_json::json!({ "user_name": "GMark" });
+                if let Some(event) = chat::from_event("channel.follow", &follow) {
+                    self.twitch.feed.push(event);
+                }
             }
         });
     }
