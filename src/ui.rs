@@ -27,11 +27,15 @@ pub fn run() -> eframe::Result {
     let gpu_priority = sys::boost_priority();
     // Started at logon: go straight to the tray.
     let hidden = std::env::args().any(|a| a == "--tray");
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(TITLE)
+        .with_inner_size([480.0, 860.0])
+        .with_min_inner_size([400.0, 600.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(TITLE)
-            .with_inner_size([480.0, 860.0])
-            .with_min_inner_size([400.0, 600.0]),
+        viewport,
         ..Default::default()
     };
     update::clean_up();

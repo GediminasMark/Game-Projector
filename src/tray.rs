@@ -9,7 +9,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 use crate::projector::Shared;
 use crate::sys;
@@ -72,7 +72,7 @@ fn create_window() -> Option<HWND> {
         RegisterClassExW(&class);
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
         // Never shown: it only receives the icon's messages.
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             w!("GameProjectorTray"),
             w!("Game Projector tray"),
@@ -86,7 +86,13 @@ fn create_window() -> Option<HWND> {
             Some(instance.into()),
             None,
         )
-        .ok()
+        .ok()?;
+        // We run as administrator, the taskbar doesn't (nor do replacements such as Smooth): without
+        // this Windows drops their "add your icon again" and possibly the clicks on the icon.
+        for msg in [TASKBAR_CREATED.load(Ordering::Relaxed), CALLBACK] {
+            let _ = ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None);
+        }
+        Some(hwnd)
     }
 }
 
@@ -94,6 +100,19 @@ fn tooltip() -> String {
     match SHARED.get() {
         Some(s) if s.running.load(Ordering::Relaxed) => format!("Game Projector · {} fps", s.fps.load(Ordering::Relaxed)),
         _ => "Game Projector · sustabdyta".into(),
+    }
+}
+
+/// Our own icon from the exe (resource 1, see build.rs) in the tray's size; Windows' plain one without it.
+fn icon() -> HICON {
+    unsafe {
+        let (w, h) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+        GetModuleHandleW(None)
+            // Shared: Windows keeps one copy, so asking again every second loads nothing new.
+            .and_then(|exe| LoadImageW(Some(exe.into()), PCWSTR(1 as _), IMAGE_ICON, w, h, LR_SHARED))
+            .map(|i| HICON(i.0))
+            .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+            .unwrap_or_default()
     }
 }
 
@@ -105,7 +124,7 @@ fn notify(hwnd: HWND, action: windows::Win32::UI::Shell::NOTIFY_ICON_MESSAGE) {
             uID: 1,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: CALLBACK,
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            hIcon: icon(),
             ..Default::default()
         };
         let tip: Vec<u16> = tooltip().encode_utf16().take(data.szTip.len() - 1).collect();

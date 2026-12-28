@@ -37,6 +37,11 @@ pub fn is_window_alive(h: usize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
 
+/// Whether a window is minimised (Windows draws no frames of it then).
+pub fn is_minimized(h: usize) -> bool {
+    unsafe { IsIconic(hwnd(h)).as_bool() }
+}
+
 fn exe_of(pid: u32) -> Option<String> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -176,7 +181,7 @@ pub fn find_window(exe: &str) -> Option<usize> {
     list_windows(None)
         .into_iter()
         .filter(|w| w.exe.eq_ignore_ascii_case(exe))
-        .filter(|w| unsafe { !IsIconic(hwnd(w.hwnd)).as_bool() })
+        .filter(|w| !is_minimized(w.hwnd))
         .max_by_key(|w| {
             let mut r = RECT::default();
             unsafe {

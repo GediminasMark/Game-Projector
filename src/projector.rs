@@ -425,6 +425,8 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
         // The game's client area inside the captured window (no title bar or borders).
         let mut client: Option<(u32, u32, u32, u32)> = None;
         let mut last_check: Option<Instant> = None;
+        // The status shown for the current capture, so it's only set when it changes.
+        let mut told: Option<String> = None;
         let mut msg = MSG::default();
         let (mut count, mut dropped, mut lat_sum, mut lat_n) = (0u32, 0u32, 0i64, 0i64);
         let mut second = Instant::now();
@@ -452,6 +454,8 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
             }
             if last_check.is_none_or(|t| t.elapsed() >= CHECK) {
                 last_check = Some(Instant::now());
+                // Other topmost windows (taskbar replacements such as Smooth) may have come out above the output.
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 if game.is_none() {
                     game = sys::find_window(&p.exe);
                 }
@@ -461,12 +465,22 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
                         let w = want(g, &opts);
                         if cap.as_ref().is_none_or(|c| c.want != w) {
                             cap = None;
+                            told = None;
                             match attach(&winrt_device, w, opts.cursor, &arrived) {
-                                Ok(c) => {
-                                    shared.set_status(describe(&w));
-                                    cap = Some(c);
-                                }
+                                Ok(c) => cap = Some(c),
                                 Err(e) => shared.set_status(format!("Nepavyko pradėti fiksavimo: {}", e.message())),
+                            }
+                        }
+                        if cap.is_some() {
+                            // Windows delivers no frames of a minimised window: say so instead of "running".
+                            let status = if sys::is_minimized(g) && !w.monitor {
+                                "Žaidimas sumažintas: vaizdo nėra, kol jo neatidarysi (padeda borderless režimas)".into()
+                            } else {
+                                describe(&w)
+                            };
+                            if told.as_ref() != Some(&status) {
+                                shared.set_status(status.clone());
+                                told = Some(status);
                             }
                         }
                         client = if opts.client_only && !w.monitor {

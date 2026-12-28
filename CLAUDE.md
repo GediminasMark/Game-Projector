@@ -18,7 +18,7 @@ is done, what is verified and what is not, the ordered to-do list and open quest
 Update its sections 4–7 in the same commit as your change.
 
 In short (2026-12-28): type-checks and passes clippy for `x86_64-pc-windows-msvc`, unit tests pass,
-but it has **never been run on real Windows**, CI is green and publishes releases (public repo `GediminasMark/Game-Projector`).
+and `build-7` **works on the owner's PC** (Apex fullscreen: capture, in-game box, Twitch sign-in, self-update). HDR, tray and autostart are unconfirmed. CI is green and publishes releases (public repo `GediminasMark/Game-Projector`).
 
 ## Architecture
 | File | Role |
@@ -37,7 +37,8 @@ but it has **never been run on real Windows**, CI is green and publishes release
 | `src/sys.rs` | Win32 helpers: window list (EnumWindows, skips cloaked/tool windows), monitors, `monitor_of`, CPU + GPU scheduling priority (`D3DKMTSetProcessSchedulingPriorityClass`, realtime then high) |
 | `src/config.rs` | `%APPDATA%\GameProjector\config.json` |
 | `src/update.rs` | Self-update from GitHub Releases. CI bakes `GP_REPO`/`GP_BUILD` (via `option_env!`); without them updates are off. Thread: check `releases/latest` at start + every 6 h (or on "Tikrinti dabar"); tag ≠ ours → download asset `game-projector.exe` through the API URL (works for private repos with `github_token`), verify size + SHA-256 (asset `digest`, required) + `MZ`, swap files (running exe → `game-projector.old.exe`, new → exe path; rollback on failure). Restarts itself (`--tray`) when the projector isn't running and the control window is hidden; otherwise the Settings button "Perkrauti dabar". `clean_up()` at start deletes `.old.exe` |
-| `build.rs` | Embeds manifest (MSVC builds only): `requireAdministrator` (needed for GPU priority, like OBS) + PerMonitorV2 DPI |
+| `assets/`, `scripts/make-icon.py` | App icon (exe, window, tray), drawn by the script (Pillow); change the script, not the files |
+| `build.rs` | Embeds the icon and manifest (MSVC builds only): `requireAdministrator` (needed for GPU priority, like OBS) + PerMonitorV2 DPI |
 
 ## Build and run
 On Windows (MSVC toolchain): `cargo build --release`, run `target\release\game-projector.exe`
@@ -59,8 +60,7 @@ Type-check from macOS/Linux without Windows (what was used so far):
 `RUSTC_BOOTSTRAP=1 cargo check -Zbuild-std --target x86_64-pc-windows-msvc`).
 
 ## Next steps (agreed or open with the owner)
-1. **First real run on Windows** and fix what breaks. Check: game list, output window
-   lands on the right monitor at the right size, fps counter, no focus stealing.
+1. Done 2026-12-28: first real run on Windows (see `docs/PROGRESS.md` section 5).
 2. Done 2026-10-14 (untested on Windows): auto re-attach, Auto capture mode, HDR→SDR, diagnostics,
    crop + scaling, tray + start with Windows (scheduled task `Game Projector`, highest privileges,
    `--tray`). Smart App Control blocks the unsigned exe (owner told: turn SAC off, or sign with

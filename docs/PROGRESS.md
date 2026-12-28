@@ -40,6 +40,7 @@ Dual-PC stream setup'as Windows'e. Ant gaming PC žaidžiama, o antras GPU išė
 - **HDR → SDR:** FP16 capture, tone-map, sRGB.
 - **Diagnostika:** fps, numesti kadrai per sekundę, capture → draw latency.
 - **Crop ir scaling** režimai (Fit / Fill / Stretch / Integer), išskirti į `layout.rs` su testais.
+- **Programos ikona** (du ekranai, priekiniame žaidimų pultelis; savininko pasirinkta iš 4, `assets/`, piešia `scripts/make-icon.py`): exe, langas, tray.
 - **Tray** ir **paleidimas kartu su Windows** (scheduled task su aukščiausiomis teisėmis, `--tray`).
 - **Mac build'as:** `scripts/build-windows.sh` per cargo-xwin.
 - Atskirai `firmware/`: ESP32 „key presser“ (USB ir BLE klaviatūros variantai). Su projektoriaus programa nesusiję.
@@ -64,20 +65,17 @@ Dual-PC stream setup'as Windows'e. Ant gaming PC žaidžiama, o antras GPU išė
 
 | Patikrinta | Nepatikrinta |
 |---|---|
-| Kompiliuojasi ir praeina clippy `x86_64-pc-windows-msvc` (tipų patikra iš Linux/Mac) | **Programa dar nė karto nepaleista tikrame Windows** |
-| `layout.rs` unit testai | Langelis virš žaidimo ir lango fiksavimas su Apex „Fullscreen“ |
-| Clippy praeina su CI kintamaisiais (`GP_REPO`, `GP_BUILD`) ir be jų | `install.ps1` tikrame Windows |
-| GitHub Actions: fmt, clippy, testai, release build ir publikavimas (`windows-latest`) | Twitch chat'as, žiūrovai ir vardai su tikra paskyra |
-| | Savaiminis atnaujinimas (parsisiuntimas, exe keitimas, persikrovimas) |
-| | HDR, Auto režimas, tray ir autostart su tikrais žaidimais |
+| **Tikrame Windows su Apex fullscreen (savininkas, 2026-12-28, `build-7`):** vaizdas stream PC, langelis virš žaidimo matosi ir į streamą nepatenka, žaidimas nesulėtėjo, Twitch prisijungimas | Kiekvienas Twitch įvykių tipas atskirai (sub, gift, bits, raid, channel points) |
+| Savaiminis atnaujinimas iš GitHub | HDR žaidimai |
+| Unit testai (`layout`, `cards`, `chat`), clippy, CI ir release'ai | Tray ir paleidimas kartu su Windows |
+| Langelio išvaizda (CI artifact `hud-preview`) | Kiti žaidimai, monitoriaus fiksavimas (Auto be langelio) |
 
 ## 6. Kas liko (eilės tvarka)
 
-1. ~~Sukurti GitHub repo ir push'inti~~ – padaryta 2026-12-28, CI žalias, `build-1` išleistas.
-2. **Įdiegti Windows'e** per `install.ps1` ir **pirmas tikras paleidimas.** Patikrinti: žaidimų sąrašą, ar išvestis atsiranda tinkamame monitoriuje tinkamu dydžiu, fps, ar neperima fokuso, tray ir autostart. Su Apex „Fullscreen“: ar stream PC mato vaizdą ir ar matosi langelis virš žaidimo (jei ne – bandyti Borderless).
-3. **Patikrinti atnaujinimą:** padaryti nedidelį pakeitimą → push → `build-2` → programa turi atsinaujinti pati.
-4. **Smart App Control** blokuoja nepasirašytą exe. Galimybės: išjungti SAC arba pasirašyti per Azure Artifact Signing (galima įdėti į CI).
-5. Žinomi trūkumai: pasikeitus monitorių išdėstymui reikia Stop/Start, hybrid-GPU laptop'uose capture ir output turi būti tame pačiame adapteryje.
+1. Stebėti, ar kas nesugenda per tikrus streamus.
+2. **Smart App Control** gali blokuoti nepasirašytą exe. Galimybės: išjungti SAC arba pasirašyti per Azure Artifact Signing (galima įdėti į CI).
+3. Žinomi trūkumai: pasikeitus monitorių išdėstymui reikia Stop/Start, hybrid-GPU laptop'uose capture ir output turi būti tame pačiame adapteryje.
+4. **Suderinamumas su „Smooth“** (github.com/fursonek/smooth, pakeičia užduočių juostą ir Alt+Tab, veikia be admin teisių). `src/tray.rs` dabar praleidžia jos `TaskbarCreated` ir ikonos paspaudimus (tikrame Windows netikrinta). Kai priekyje mūsų langas (admin), Windows neduoda jai klavišų, todėl jos Alt+Tab ten neveikia. Jos 0.6 minimizuoja exclusive fullscreen žaidimus (jų issue 902), o minimizuotas langas neduoda kadrų: `projector.rs` dabar tai parašo būsenoje ir kas sekundę iškelia išvesties langą virš kitų topmost langų (Smooth juosta laiko save virš jo). Savininko atvejis (su Smooth vaizdas nepasiekia stream PC) dar nepatvirtintas: laukiama, ką rodo būsena ir fps.
 
 ## 7. Atviri klausimai savininkui
 
