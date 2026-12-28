@@ -2,6 +2,7 @@
 //! it on the GPU and we copy each frame into our window's swap chain. Loops, without sound, and
 //! stands still while a game covers it.
 
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +36,9 @@ pub struct Video {
     surface: IDirect3DSurface,
     size: (u32, u32),
     playing: bool,
+    failed: Arc<AtomicBool>,
+    /// Frames in a row that couldn't be shown.
+    lost: Cell<u32>,
 }
 
 impl Video {
@@ -64,8 +68,9 @@ impl Video {
                 let _ = PostMessageW(Some(HWND(window as *mut _)), WM_FRAME, WPARAM(0), LPARAM(0));
                 Ok(())
             }))?;
+            let gone = failed.clone();
             player.MediaFailed(&TypedEventHandler::new(move |_, _| {
-                failed.store(true, Ordering::Relaxed);
+                gone.store(true, Ordering::Relaxed);
                 Ok(())
             }))?;
             player.SetSource(&MediaSource::CreateFromStorageFile(&file)?)?;
@@ -80,6 +85,8 @@ impl Video {
                 surface,
                 size,
                 playing: true,
+                failed,
+                lost: Cell::new(0),
             })
         }
     }
@@ -100,10 +107,18 @@ impl Video {
     }
 
     pub fn show(&self) {
-        if self.draw().is_ok() {
-            unsafe {
-                let _ = self.swap.Present(0, DXGI_PRESENT(0));
-            }
+        if self
+            .draw()
+            .and_then(|_| unsafe { self.swap.Present(0, DXGI_PRESENT(0)).ok() })
+            .is_ok()
+        {
+            self.lost.set(0);
+            return;
+        }
+        // One lost frame is nothing; a second of them (the graphics driver restarted) is a failure the owner should see.
+        self.lost.set(self.lost.get() + 1);
+        if self.lost.get() == 60 {
+            self.failed.store(true, Ordering::Relaxed);
         }
     }
 

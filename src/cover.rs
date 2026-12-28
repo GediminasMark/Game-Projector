@@ -56,7 +56,8 @@ impl Cover {
 impl Drop for Cover {
     fn drop(&mut self) {
         unsafe {
-            SendMessageW(sys::hwnd(self.hwnd), WM_CLOSE, None, None);
+            // Posted: the window's thread may still be reading a big file, and the UI mustn't wait for it.
+            let _ = PostMessageW(Some(sys::hwnd(self.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
     }
 }

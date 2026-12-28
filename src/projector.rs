@@ -595,6 +595,10 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
             if show != visible {
                 visible = show;
                 let _ = ShowWindow(hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                if show {
+                    // Right away over the cover, which was on top meanwhile.
+                    let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
             }
 
             // Draw. Present unbinds the back buffer: bind it every time.
