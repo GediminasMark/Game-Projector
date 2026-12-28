@@ -16,7 +16,7 @@ pub struct GameWindow {
     pub exe: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
     /// e.g. `\\.\DISPLAY2`.
     pub device: String,
@@ -48,6 +48,7 @@ pub struct Opts {
     pub scale: Scale,
     pub crop: Crop,
     pub hud_corner: Corner,
+    pub hud_offset: Option<[f32; 2]>,
     pub hud_people: bool,
     pub chat_secs: u32,
 }
@@ -65,6 +66,14 @@ pub struct Shared {
     pub latency_us: AtomicU32,
     /// The game's window (HWND as integer) while it's followed, else 0.
     pub game: AtomicUsize,
+    /// Something of ours covers the output's desktop (`cover`): with nothing to show the projector's window gets out of its way.
+    pub cover: AtomicBool,
+    /// Another window (executable, HWND) picked while running: the projector takes it and switches over.
+    pub pick: Mutex<Option<(String, usize)>>,
+    /// The in-game box can be dragged now (it takes the mouse and shows without a game too).
+    pub hud_edit: AtomicBool,
+    /// Where the box was dropped, until the UI has put it into the settings.
+    pub hud_spot: Mutex<Option<(Corner, [f32; 2])>>,
     pub status: Mutex<String>,
     pub opts: Mutex<Opts>,
 }

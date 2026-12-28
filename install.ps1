@@ -1,6 +1,6 @@
 # Game Projector – first install on Windows. After this the app updates itself from GitHub.
 #
-#   powershell -ExecutionPolicy Bypass -File install.ps1 -Repo savininkas/Game-Projector
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -Repo owner/Game-Projector
 #   (private repo: add -Token <fine-grained token with Contents: read>)
 #
 # Downloads the latest release's game-projector.exe to %LOCALAPPDATA%\Programs\GameProjector and
@@ -18,17 +18,17 @@ if ($Token) { $headers["Authorization"] = "Bearer $Token" }
 
 $release = Invoke-RestMethod -Headers $headers "https://api.github.com/repos/$Repo/releases/latest"
 $asset = $release.assets | Where-Object { $_.name -eq "game-projector.exe" } | Select-Object -First 1
-if (-not $asset) { throw "Release $($release.tag_name) neturi game-projector.exe" }
+if (-not $asset) { throw "Release $($release.tag_name) has no game-projector.exe" }
 
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $headers["Accept"] = "application/octet-stream"
-Write-Host "Parsisiunčiama $($release.tag_name)..."
+Write-Host "Downloading $($release.tag_name)..."
 Invoke-WebRequest -Headers $headers -Uri $asset.url -OutFile "$exe.new"
 
 if ($asset.digest -and $asset.digest.StartsWith("sha256:")) {
     $want = $asset.digest.Substring(7).ToLower()
     $got = (Get-FileHash -Algorithm SHA256 "$exe.new").Hash.ToLower()
-    if ($want -ne $got) { Remove-Item "$exe.new"; throw "SHA-256 nesutampa" }
+    if ($want -ne $got) { Remove-Item "$exe.new"; throw "SHA-256 does not match" }
 }
 
 Get-Process game-projector -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -51,5 +51,5 @@ $lnk = Join-Path ([Environment]::GetFolderPath("Programs")) "Game Projector.lnk"
 $sh = New-Object -ComObject WScript.Shell
 $s = $sh.CreateShortcut($lnk); $s.TargetPath = $exe; $s.WorkingDirectory = $dir; $s.Save()
 
-Write-Host "Įdiegta: $exe ($($release.tag_name))" -ForegroundColor Green
+Write-Host "Installed: $exe ($($release.tag_name))" -ForegroundColor Green
 Start-Process $exe

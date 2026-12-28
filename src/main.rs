@@ -13,11 +13,16 @@ mod cards;
 mod chat;
 #[cfg(any(windows, target_os = "macos"))]
 mod config;
+#[cfg_attr(target_os = "macos", path = "preview/cover.rs")]
+#[cfg(any(windows, target_os = "macos"))]
+mod cover;
 #[cfg_attr(target_os = "macos", path = "preview/hud.rs")]
 #[cfg(any(windows, target_os = "macos"))]
 mod hud;
 #[cfg(any(windows, target_os = "macos", test))]
 mod layout;
+#[cfg(any(windows, test))]
+mod picture;
 #[cfg_attr(target_os = "macos", path = "preview/projector.rs")]
 #[cfg(any(windows, target_os = "macos"))]
 mod projector;

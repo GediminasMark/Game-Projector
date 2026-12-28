@@ -1,35 +1,35 @@
 # Key Presser (Seeed XIAO ESP32S3 / ESP32-S2 / ESP32-S3)
 
-Plokštė prisistato kaip tikra USB klaviatūra ir **vos gavusi maitinimą** spaudžia **F**
-kas 10–20 s (atsitiktinai), klavišą laikydama 30–70 ms.
-Tuo pačiu kabeliu ji yra ir COM prievadas komandoms.
+The board shows up as a real USB keyboard and, **as soon as it has power**, presses **F**
+every 10–20 s (at random), holding the key for 30–70 ms.
+Over the same cable it is also a COM port for commands.
 
-## Naudojimas
-- Įjungus maitinimą plokštė iškart pradeda spausti (pirmas paspaudimas po 10–20 s).
-- **B** (BOOT) mygtukas: pristabdyti / tęsti. Oranžinis LED dega, kol spaudžia.
-- F eina į **aktyvų langą**: kol plokštė prijungta, žaidimas turi būti aktyvus.
+## Use
+- The board starts pressing as soon as it is powered (the first press comes after 10–20 s).
+- **B** (BOOT) button: pause / resume. The orange LED is lit while it is pressing.
+- F goes to the **active window**: while the board is connected, the game has to be active.
 
-## Įrašymas (Arduino IDE 2 arba arduino-cli)
-1. Įdiek **esp32 by Espressif** (3.x) per Boards Manager
+## Flashing (Arduino IDE 2 or arduino-cli)
+1. Install **esp32 by Espressif** (3.x) in the Boards Manager
    (URL: `https://espressif.github.io/arduino-esp32/package_esp32_index.json`).
-2. Tools: Board **XIAO_ESP32S3** (arba ESP32S3/ESP32S2 Dev Module),
+2. Tools: Board **XIAO_ESP32S3** (or ESP32S3/ESP32S2 Dev Module),
    USB Mode **USB-OTG (TinyUSB)**, USB CDC On Boot **Enabled**.
-3. Įjunk įrašymo režimą: laikyk **B**, spustelk **R** (arba įkišk kabelį), paleisk **B**.
-4. Upload. Po įrašymo spustelk **R**.
+3. Enter flashing mode: hold **B**, tap **R** (or plug in the cable), release **B**.
+4. Upload. Tap **R** afterwards.
 
 arduino-cli:
 ```
 arduino-cli upload --fqbn "esp32:esp32:XIAO_ESP32S3:USBMode=default,CDCOnBoot=default" -p <port> .
 ```
 
-## Komandos (Serial Monitor, 115200, „Newline“)
-| Komanda | Ką daro |
+## Commands (Serial Monitor, 115200, "Newline")
+| Command | What it does |
 |---|---|
-| `ON` / `OFF` | tęsti / pristabdyti (iki kito įjungimo) |
-| `INT 10000 20000` | atsitiktinis intervalas ms (min max) |
-| `HOLD 30 70` | kiek ms laikomas klavišas (min max) |
-| `KEY f` | kuris klavišas |
-| `PRESS` | vienas paspaudimas dabar |
-| `STATUS` | rodo nustatymus |
+| `ON` / `OFF` | resume / pause (until the next power-on) |
+| `INT 10000 20000` | random interval in ms (min max) |
+| `HOLD 30 70` | how long the key is held, in ms (min max) |
+| `KEY f` | which key |
+| `PRESS` | one press now |
+| `STATUS` | shows the settings |
 
-Po išjungimo grįžta numatytieji nustatymai (juos keisk failo viršuje).
+Settings return to the defaults after power-off (change those at the top of the file).

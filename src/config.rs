@@ -28,6 +28,28 @@ impl CaptureMode {
     }
 }
 
+/// What the output shows while there is no game on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Idle {
+    /// Nothing of ours: the Windows desktop.
+    #[default]
+    Desktop,
+    Black,
+    Picture,
+}
+
+impl Idle {
+    pub const ALL: [Idle; 3] = [Idle::Desktop, Idle::Black, Idle::Picture];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Idle::Desktop => "Darbalaukis (nieko nedengti)",
+            Idle::Black => "Juodas ekranas",
+            Idle::Picture => "Mano paveikslėlis",
+        }
+    }
+}
+
 /// Where the in-game box goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Corner {
@@ -66,6 +88,9 @@ pub struct Config {
     pub last_exe: Option<String>,
     /// Device name of the output monitor (e.g. `\\.\DISPLAY2`).
     pub output_device: Option<String>,
+    /// What the output shows without a game, and the owner's picture for it.
+    pub idle: Idle,
+    pub picture: Option<PathBuf>,
     /// Draw the mouse cursor into the capture.
     pub cursor: bool,
     /// Minimise this window after Start.
@@ -82,6 +107,8 @@ pub struct Config {
     /// The in-game box (fps, latency) over the game, only for the player.
     pub hud: bool,
     pub hud_corner: Corner,
+    /// Where the box was dragged to: distance from that corner as a part of the monitor's size. `None`: in the corner.
+    pub hud_offset: Option<[f32; 2]>,
     /// The box also lists who is in the chat.
     pub hud_people: bool,
     /// How long a chat message stays in the box, in seconds.
@@ -101,6 +128,8 @@ impl Default for Config {
         Config {
             last_exe: None,
             output_device: None,
+            idle: Idle::default(),
+            picture: None,
             cursor: false,
             minimize_on_start: true,
             capture_mode: CaptureMode::Auto,
@@ -111,6 +140,7 @@ impl Default for Config {
             tray: true,
             hud: false,
             hud_corner: Corner::default(),
+            hud_offset: None,
             hud_people: true,
             chat_secs: 20,
             twitch_auto: false,

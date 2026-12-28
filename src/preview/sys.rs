@@ -47,6 +47,10 @@ pub fn boost_priority() -> Option<&'static str> {
     Some("peržiūra (macOS)")
 }
 
+pub fn pick_picture() -> Option<std::path::PathBuf> {
+    Some("/Users/me/Pictures/fonas.png".into())
+}
+
 pub fn hide_main_window() {}
 
 pub fn main_window_visible() -> bool {

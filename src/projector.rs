@@ -5,7 +5,8 @@
 //! output's vsync), so no game frame waits a whole output refresh.
 //!
 //! It follows the game by executable: when the window closes, it waits (black output) and attaches
-//! again when the game comes back. Every second it re-checks what to capture (window or, in Auto,
+//! again when the game comes back. Another game picked in the list (`Shared::pick`) is switched to
+//! without a restart. Every second it re-checks what to capture (window or, in Auto,
 //! the monitor when the game is fullscreen; SDR or HDR) and re-attaches when that changed.
 //! Runs on its own thread with its own window.
 
@@ -36,7 +37,7 @@ use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDe
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Interface, PCSTR, Result, w};
+use windows::core::{Interface, PCSTR, PCWSTR, Result, w};
 
 use crate::config::CaptureMode;
 use crate::layout;
@@ -135,7 +136,9 @@ fn blob(b: &ID3DBlob) -> &[u8] {
     unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()) }
 }
 
-unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+pub unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             // Never take focus from the game, never show a cursor.
@@ -150,27 +153,30 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
-fn create_output_window(p: &Params) -> Result<HWND> {
+pub const OUTPUT_CLASS: PCWSTR = w!("GameProjectorOutput");
+
+/// A borderless, topmost window over a whole monitor (`left, top, width, height`) that never takes focus.
+pub fn cover_monitor(class_name: PCWSTR, title: PCWSTR, wndproc: WndProc, (x, y, w, h): (i32, i32, i32, i32)) -> Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?;
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
-            lpszClassName: w!("GameProjectorOutput"),
+            lpszClassName: class_name,
             ..Default::default()
         };
         // A second Start registers again and gets "already exists": fine.
         RegisterClassExW(&class);
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("GameProjectorOutput"),
-            w!("Game Projector output"),
+            class_name,
+            title,
             WS_POPUP,
-            p.left,
-            p.top,
-            p.width,
-            p.height,
+            x,
+            y,
+            w,
+            h,
             None,
             None,
             Some(instance.into()),
@@ -363,7 +369,9 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
         let arrived = Event(CreateEventW(None, false, false, None)?);
 
         // Output: a borderless, topmost, never-focused window covering the output monitor.
-        let hwnd = create_output_window(p)?;
+        let place = (p.left, p.top, p.width, p.height);
+        let hwnd = cover_monitor(OUTPUT_CLASS, w!("Game Projector output"), wndproc, place)?;
+        let mut visible = true;
         let adapter = dxgi.GetAdapter()?;
         let factory: IDXGIFactory2 = adapter.GetParent()?;
         let desc = DXGI_SWAP_CHAIN_DESC1 {
@@ -419,11 +427,14 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
         let cb = cb.ok_or_else(fail)?;
         let mut cb_now = [-1.0f32; 4];
 
-        let mut game = p.hint.filter(|&h| sys::is_window_alive(h)).or_else(|| sys::find_window(&p.exe));
+        let mut exe = p.exe.clone();
+        let mut game = p.hint.filter(|&h| sys::is_window_alive(h)).or_else(|| sys::find_window(&exe));
         let mut cap: Option<Capture> = None;
         let mut frame: Option<Frame> = None;
         // The game's client area inside the captured window (no title bar or borders).
         let mut client: Option<(u32, u32, u32, u32)> = None;
+        // Minimised: no new frames, and the last one is old.
+        let mut minimized = false;
         let mut last_check: Option<Instant> = None;
         // The status shown for the current capture, so it's only set when it changes.
         let mut told: Option<String> = None;
@@ -445,6 +456,15 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
             }
             let opts = shared.opts();
 
+            // Another game was picked: drop this one's picture and attach below.
+            if let Some((picked, h)) = shared.pick.lock().ok().and_then(|mut p| p.take()) {
+                exe = picked;
+                game = Some(h);
+                cap = None;
+                frame = None;
+                last_check = None;
+            }
+
             // The game went away: black output until it's back.
             if game.is_some_and(|g| !sys::is_window_alive(g)) {
                 game = None;
@@ -457,12 +477,13 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
                 // Other topmost windows (taskbar replacements such as Smooth) may have come out above the output.
                 let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 if game.is_none() {
-                    game = sys::find_window(&p.exe);
+                    game = sys::find_window(&exe);
                 }
                 shared.game.store(game.unwrap_or(0), Ordering::Relaxed);
                 match game {
                     Some(g) => {
                         let w = want(g, &opts);
+                        minimized = !w.monitor && sys::is_minimized(g);
                         if cap.as_ref().is_none_or(|c| c.want != w) {
                             cap = None;
                             told = None;
@@ -473,7 +494,7 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
                         }
                         if cap.is_some() {
                             // Windows delivers no frames of a minimised window: say so instead of "running".
-                            let status = if sys::is_minimized(g) && !w.monitor {
+                            let status = if minimized {
                                 "Žaidimas sumažintas: vaizdo nėra, kol jo neatidarysi (padeda borderless režimas)".into()
                             } else {
                                 describe(&w)
@@ -489,7 +510,7 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
                             None
                         };
                     }
-                    None => shared.set_status(format!("Laukiama žaidimo ({})…", p.exe)),
+                    None => shared.set_status(format!("Laukiama žaidimo ({exe})…")),
                 }
                 ui.request_repaint();
             }
@@ -555,6 +576,13 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
                     }
                     let _ = f.Close();
                 }
+            }
+
+            // With nothing to show, what covers the desktop below is seen instead.
+            let show = !shared.cover.load(Ordering::Relaxed) || (frame.is_some() && !minimized);
+            if show != visible {
+                visible = show;
+                let _ = ShowWindow(hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
 
             // Draw. Present unbinds the back buffer: bind it every time.

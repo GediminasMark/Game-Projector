@@ -1,36 +1,36 @@
-# Key Presser – Bluetooth (paprastas ESP32, WiFi+BT)
+# Key Presser – Bluetooth (plain ESP32, WiFi+BT)
 
-Paprastas ESP32 neturi tikro USB, todėl jis prisistato kaip **Bluetooth klaviatūra** ir
-nurodytu intervalu spaudžia **F**. USB kabelis reikalingas tik maitinimui, įrašymui ir
-komandoms (COM prievadas).
+The plain ESP32 has no native USB, so it shows up as a **Bluetooth keyboard** and
+presses **F** at a set interval. The USB cable is only for power, flashing and
+commands (COM port).
 
-## Įrašymas (Arduino IDE 2)
+## Flashing (Arduino IDE 2)
 1. File → Preferences → *Additional boards manager URLs*:
    `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
-2. Tools → Board → Boards Manager → įdiek **esp32 by Espressif** (3.x).
-3. Atidaryk `key-presser-ble.ino`.
-4. Tools → Board: **ESP32 Dev Module**, Port: plokštės COM prievadas.
-5. Upload. Jei rašo „Connecting…“ ir nepavyksta – tuo metu palaikyk **BOOT** mygtuką.
-   Jei Windows nemato COM prievado, įdiek USB tvarkyklę (CP210x arba CH340 – priklauso nuo lusto ant plokštės).
+2. Tools → Board → Boards Manager → install **esp32 by Espressif** (3.x).
+3. Open `key-presser-ble.ino`.
+4. Tools → Board: **ESP32 Dev Module**, Port: the board's COM port.
+5. Upload. If it says "Connecting…" and fails, hold the **BOOT** button meanwhile.
+   If Windows doesn't see a COM port, install the USB driver (CP210x or CH340, depending on the chip on the board).
 
-## Suporavimas (vieną kartą)
+## Pairing (once)
 Windows: Settings → Bluetooth & devices → **Add device** → Bluetooth → **Key Presser**.
-Kol nesuporuota, mėlynas LED mirksi.
+The blue LED blinks until it is paired.
 
-## Naudojimas
-- Prisijungus plokštė **nieko nespaudžia**.
-- **BOOT** mygtukas: įjungti / išjungti. Mėlynas LED dega, kol spaudžia.
-- Numatyta: F kas 1000 ms ±15 %, laikoma 30–70 ms.
+## Use
+- Once connected, the board **presses nothing**.
+- **BOOT** button: turn on / off. The blue LED is lit while it is pressing.
+- Default: F every 1000 ms ±15 %, held for 30–70 ms.
 
-## Komandos (Serial Monitor, 115200, „Newline“)
-| Komanda | Ką daro |
+## Commands (Serial Monitor, 115200, "Newline")
+| Command | What it does |
 |---|---|
-| `ON` / `OFF` | įjungti / išjungti |
-| `INT 1000` | intervalas ms |
-| `JIT 15` | atsitiktinis svyravimas ±% |
-| `HOLD 30 70` | kiek ms laikomas klavišas (min max) |
-| `KEY f` | klavišas: a–z, 0–9 arba tarpas |
-| `PRESS` | vienas paspaudimas dabar |
-| `STATUS` | rodo nustatymus ir ar prisijungta |
+| `ON` / `OFF` | turn on / off |
+| `INT 1000` | interval in ms |
+| `JIT 15` | random variation in ±% |
+| `HOLD 30 70` | how long the key is held, in ms (min max) |
+| `KEY f` | key: a–z, 0–9 or space |
+| `PRESS` | one press now |
+| `STATUS` | shows the settings and whether it is connected |
 
-Nustatymai po išjungimo grįžta į numatytuosius (juos keisk failo viršuje).
+Settings return to the defaults after power-off (change those at the top of the file).

@@ -2,7 +2,8 @@
 //! fps, latency) and the last chat messages and events as cards that slide in and fade out.
 //!
 //! It's an ordinary topmost window of ours: nothing is loaded into the game (anti-cheat), clicks go
-//! through it and it never takes focus. It isn't hidden from capture either: window capture of the
+//! through it (except while the owner drags it to another place, `Shared::hud_edit`) and it never takes
+//! focus. It isn't hidden from capture either: window capture of the
 //! game doesn't contain it, monitor capture does (see `App::opts`). Can't show over a true
 //! exclusive-fullscreen game.
 //!
@@ -29,6 +30,7 @@ use windows::Win32::Graphics::Gdi::{
     DeleteDC, DeleteObject, HBITMAP, HDC, HGDIOBJ, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 use windows_numerics::Vector2;
@@ -36,7 +38,8 @@ use windows_numerics::Vector2;
 use crate::cards::Stack;
 use crate::chat::{Feed, Line};
 use crate::config::Corner;
-use crate::shared::Shared;
+use crate::layout;
+use crate::shared::{Monitor, Shared};
 use crate::sys;
 use crate::twitch::{Phase, Twitch};
 
@@ -112,6 +115,8 @@ fn create_window() -> Result<HWND> {
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
             lpszClassName: w!("GameProjectorHud"),
+            // Only seen while dragging: otherwise the mouse goes through.
+            hCursor: LoadCursorW(None, IDC_SIZEALL).unwrap_or_default(),
             ..Default::default()
         };
         // Turned off and on: "already exists" is fine.
@@ -150,24 +155,62 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
+/// Let the mouse through to the game, or take it so the box can be dragged.
+fn take_mouse(h: HWND, take: bool) {
+    unsafe {
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let through = WS_EX_TRANSPARENT.0 as isize;
+        SetWindowLongPtrW(h, GWL_EXSTYLE, if take { ex & !through } else { ex | through });
+    }
+}
+
+fn cursor() -> POINT {
+    let mut at = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut at);
+    }
+    at
+}
+
 /// Runs until the window is closed.
 fn run(h: HWND, shared: &Shared, twitch: &Twitch) {
     let mut painter: Option<Painter> = None;
     let mut at = POINT::default();
     let mut followed: Option<Instant> = None;
-    let mut corner = Corner::default();
+    let mut screen: Option<Monitor> = None;
+    let mut spot = (Corner::default(), None);
+    let mut editing = false;
+    // Dragging: the cursor's place on the box, and where the box is until the settings have it.
+    let mut grab: Option<POINT> = None;
+    let mut dragged: Option<(Corner, [f32; 2])> = None;
+    let mut header_height = 0;
     let mut opacity = 0.0f32;
     let mut header = Header::default();
     let mut last = Instant::now();
     let mut msg = MSG::default();
     let mut sleep = HIDDEN_MS;
     loop {
+        let mut released = false;
         unsafe {
             let _ = MsgWaitForMultipleObjects(None, false, sleep, QS_ALLINPUT);
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     return;
                 }
+                if msg.message == WM_LBUTTONDOWN && editing {
+                    // The header is what's dragged; the cards follow it.
+                    let below = painter
+                        .as_ref()
+                        .filter(|_| !spot.0.is_top())
+                        .map_or(0, |p| p.canvas.height - header_height);
+                    let c = cursor();
+                    grab = Some(POINT {
+                        x: c.x - at.x,
+                        y: c.y - at.y - below,
+                    });
+                    SetCapture(h);
+                }
+                released |= msg.message == WM_LBUTTONUP;
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -177,8 +220,35 @@ fn run(h: HWND, shared: &Shared, twitch: &Twitch) {
         last = now;
 
         let game = shared.game.load(Ordering::Relaxed);
+        if editing != shared.hud_edit.load(Ordering::Relaxed) {
+            editing = !editing;
+            take_mouse(h, editing);
+            followed = None;
+        }
+        if let (Some(g), Some(m), Some(p)) = (grab, &screen, &painter) {
+            let c = cursor();
+            dragged = Some(layout::to_corner(
+                (c.x - g.x - m.left, c.y - g.y - m.top),
+                (p.canvas.width, header_height),
+                (m.width, m.height),
+            ));
+            let held = !released && unsafe { GetCapture() } == h;
+            if !held || !editing {
+                grab = None;
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                if let Ok(mut s) = shared.hud_spot.lock() {
+                    *s = dragged;
+                }
+            }
+        } else if dragged.is_some() && shared.hud_spot.lock().is_ok_and(|s| s.is_none()) {
+            // The settings have it now.
+            dragged = None;
+        }
+
         let playing = shared.running.load(Ordering::Relaxed) && game != 0 && unsafe { GetForegroundWindow() } == sys::hwnd(game);
-        if !playing {
+        if !playing && !editing {
             // Gone at once: it must not cover whatever the owner switched to.
             if opacity > 0.0 {
                 unsafe {
@@ -193,28 +263,37 @@ fn run(h: HWND, shared: &Shared, twitch: &Twitch) {
 
         let opts = shared.opts();
         let mut changed = false;
-        if corner != opts.hud_corner || followed.is_none_or(|t| t.elapsed() >= FOLLOW) {
-            corner = opts.hud_corner;
+        let wanted = match dragged {
+            Some((corner, offset)) => (corner, Some(offset)),
+            None => (opts.hud_corner, opts.hud_offset),
+        };
+        if spot != wanted || followed.is_none_or(|t| t.elapsed() >= FOLLOW) {
+            changed |= spot.0 != wanted.0;
+            spot = wanted;
             followed = Some(now);
-            let Some(m) = sys::game_monitor(game) else { continue };
+            // Not while dragging: the box stays on the screen it's dragged on.
+            if grab.is_none() {
+                screen = if game != 0 {
+                    sys::game_monitor(game)
+                } else {
+                    sys::list_monitors().into_iter().find(|m| m.primary)
+                };
+            }
+            let Some(m) = &screen else { continue };
             let scale = (m.height as f32 / 1080.0).max(0.75);
             if painter.as_ref().is_none_or(|p| p.scale != scale) {
                 painter = Painter::new(scale).ok();
                 changed = true;
             }
             let Some(p) = &painter else { continue };
-            let edge = (EDGE * scale) as i32;
+            let offset = match spot.1 {
+                Some([x, y]) => ((x * m.width as f32).round() as i32, (y * m.height as f32).round() as i32),
+                None => ((EDGE * scale) as i32, (EDGE * scale) as i32),
+            };
+            let (x, y) = layout::from_corner(spot.0, offset, (p.canvas.width, p.canvas.height), (m.width, m.height));
             let place = POINT {
-                x: if corner.is_left() {
-                    m.left + edge
-                } else {
-                    m.left + m.width - p.canvas.width - edge
-                },
-                y: if corner.is_top() {
-                    m.top + edge
-                } else {
-                    m.top + m.height - p.canvas.height - edge
-                },
+                x: m.left + x,
+                y: m.top + y,
             };
             changed |= place != at;
             at = place;
@@ -224,7 +303,12 @@ fn run(h: HWND, shared: &Shared, twitch: &Twitch) {
         }
         let Some(p) = painter.as_mut() else { continue };
 
-        let fresh = Header::new(shared, twitch, opts.hud_people);
+        let corner = spot.0;
+        let fresh = if editing {
+            Header::drag_me()
+        } else {
+            Header::new(shared, twitch, opts.hud_people)
+        };
         changed |= fresh != header;
         header = fresh;
         let lines = twitch.feed.recent(opts.chat_secs, MAX_CARDS);
@@ -236,10 +320,13 @@ fn run(h: HWND, shared: &Shared, twitch: &Twitch) {
         opacity = (opacity + dt / 0.18).min(1.0);
         if changed || moving || p.was_moving {
             // A lost render target: make a new one next time.
-            if p.draw(&header, corner).is_err() {
-                painter = None;
-                followed = None;
-                continue;
+            match p.draw(&header, corner) {
+                Ok(height) => header_height = height as i32,
+                Err(_) => {
+                    painter = None;
+                    followed = None;
+                    continue;
+                }
             }
             p.show(h, at, opacity);
             if first {
@@ -250,7 +337,11 @@ fn run(h: HWND, shared: &Shared, twitch: &Twitch) {
         }
         // One more frame after the last movement, so the resting picture is exact.
         p.was_moving = moving;
-        sleep = if moving || opacity < 1.0 { MOVING_MS } else { STILL_MS };
+        sleep = if moving || opacity < 1.0 || grab.is_some() {
+            MOVING_MS
+        } else {
+            STILL_MS
+        };
     }
 }
 
@@ -270,6 +361,16 @@ impl Header {
         let fps = shared.fps.load(Ordering::Relaxed);
         let ms = shared.latency_us.load(Ordering::Relaxed) as f32 / 1000.0;
         Header::from(&twitch.feed, connected, people, fps, ms)
+    }
+
+    /// Shown while the box can be dragged.
+    fn drag_me() -> Header {
+        Header {
+            twitch: Some((true, "Tempk mane pele".into())),
+            people: "Baigęs programoje spausk „Palikti čia“".into(),
+            fps: 1,
+            stats: String::new(),
+        }
     }
 
     fn from(feed: &Feed, connected: bool, people: bool, fps: u32, ms: f32) -> Header {
@@ -470,7 +571,8 @@ impl Painter {
         }
     }
 
-    fn draw(&self, header: &Header, corner: Corner) -> Result<()> {
+    /// Returns the header's height.
+    fn draw(&self, header: &Header, corner: Corner) -> Result<f32> {
         unsafe {
             let all = RECT {
                 left: 0,
@@ -489,7 +591,7 @@ impl Painter {
         }
     }
 
-    fn contents(&self, header: &Header, corner: Corner) -> Result<()> {
+    fn contents(&self, header: &Header, corner: Corner) -> Result<f32> {
         let s = self.scale;
         let (width, height) = (self.canvas.width as f32, self.canvas.height as f32);
         let inner = width - 2.0 * PAD_X * s;
@@ -561,7 +663,7 @@ impl Painter {
             }
             self.write(&layout, x + PAD_X * s, y + pad_y(&c.line) * s, &self.brush(WHITE, c.alpha)?);
         }
-        Ok(())
+        Ok(header_height)
     }
 
     /// Make the bitmap the window.

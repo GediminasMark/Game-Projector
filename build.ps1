@@ -4,11 +4,11 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-    Write-Host "Rust nerastas. Įdiek iš https://rustup.rs ir paleisk iš naujo." -ForegroundColor Yellow
+    Write-Host "Rust not found. Install it from https://rustup.rs and run this again." -ForegroundColor Yellow
     exit 1
 }
 
 cargo build --release
 New-Item -ItemType Directory -Force -Path dist | Out-Null
 Copy-Item target\release\game-projector.exe dist\ -Force
-Write-Host "Paruošta: dist\game-projector.exe" -ForegroundColor Green
+Write-Host "Ready: dist\game-projector.exe" -ForegroundColor Green

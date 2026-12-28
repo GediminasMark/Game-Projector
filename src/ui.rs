@@ -1,14 +1,17 @@
 //! The control window: pick the output monitor and the game, Start. Below: settings (applied
 //! live).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use eframe::egui::{self, Color32, RichText, vec2};
 
 use crate::chat;
-use crate::config::{CaptureMode, Config, Corner};
+use crate::config::{CaptureMode, Config, Corner, Idle};
+use crate::cover::{self, Cover};
 use crate::hud::{self, Hud};
 use crate::layout::Scale;
 use crate::projector::{self, Opts, Params, Shared};
@@ -64,6 +67,11 @@ struct App {
     showing: String,
     tray: Option<Tray>,
     hud: Option<Hud>,
+    /// Over the output's desktop, and what it was made for.
+    cover: Option<Cover>,
+    covered: Option<(Monitor, Option<PathBuf>)>,
+    /// The open "choose a picture" dialog answers here.
+    picking: Option<mpsc::Receiver<Option<PathBuf>>>,
     twitch: Arc<Twitch>,
     /// Connect on the first frame (needs the egui context).
     twitch_autostart: bool,
@@ -106,6 +114,9 @@ impl App {
             showing: String::new(),
             tray,
             hud,
+            cover: None,
+            covered: None,
+            picking: None,
             twitch,
             twitch_autostart,
             start_hidden,
@@ -145,6 +156,80 @@ impl App {
         }
     }
 
+    /// Black or the owner's picture over the output's desktop, as the settings say.
+    fn cover_output(&mut self) {
+        let picture = match self.cfg.idle {
+            Idle::Picture => self.cfg.picture.clone(),
+            _ => None,
+        };
+        // Only the monitor the owner chose, never the main one: with the capture card unplugged
+        // `refresh` falls back to another monitor, which may be in use.
+        let monitor = self
+            .monitors
+            .iter()
+            .find(|m| Some(&m.device) == self.cfg.output_device.as_ref())
+            .filter(|m| self.cfg.idle != Idle::Desktop && !m.primary);
+        let wanted = monitor.map(|m| (m.clone(), picture));
+        if wanted == self.covered {
+            return;
+        }
+        self.shared.cover.store(false, Ordering::Relaxed);
+        // The old one goes first.
+        self.cover = None;
+        self.cover = wanted.as_ref().and_then(|(m, p)| cover::spawn(m, p.clone()));
+        self.shared.cover.store(self.cover.is_some(), Ordering::Relaxed);
+        self.covered = wanted;
+    }
+
+    fn idle_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Išvestis be žaidimo");
+            egui::ComboBox::from_id_salt("idle")
+                .width(ui.available_width())
+                .selected_text(self.cfg.idle.label())
+                .show_ui(ui, |ui| {
+                    for i in Idle::ALL {
+                        ui.selectable_value(&mut self.cfg.idle, i, i.label());
+                    }
+                });
+        })
+        .response
+        .on_hover_text("Ką rodo išvesties ekranas, kol žaidimo nėra arba jis sumažintas. Veikia, kol programa įjungta (ir tray'uje).");
+        if self.cfg.idle == Idle::Picture {
+            if let Some(answer) = self.picking.as_ref().map(|p| p.try_recv()) {
+                match answer {
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Ok(Some(path)) => {
+                        self.cfg.picture = Some(path);
+                        self.picking = None;
+                    }
+                    _ => self.picking = None,
+                }
+            }
+            ui.horizontal(|ui| {
+                let button = egui::Button::new("Pasirinkti paveikslėlį…");
+                if ui.add_enabled(self.picking.is_none(), button).clicked() {
+                    let (tx, rx) = mpsc::channel();
+                    let ctx = ui.ctx().clone();
+                    // Its own thread: the dialog waits for the owner.
+                    std::thread::spawn(move || {
+                        let _ = tx.send(sys::pick_picture());
+                        ctx.request_repaint();
+                    });
+                    self.picking = Some(rx);
+                }
+                let name = self.cfg.picture.as_ref().and_then(|p| p.file_name());
+                ui.add(egui::Label::new(name.map_or("nepasirinktas".into(), |n| n.to_string_lossy())).truncate());
+            });
+            if self.cover.as_ref().is_some_and(|c| c.failed()) {
+                ui.colored_label(WARN, "Nepavyko atidaryti paveikslėlio – rodomas juodas ekranas.");
+            }
+        }
+        if self.cfg.idle != Idle::Desktop && self.covered.is_none() {
+            ui.colored_label(WARN, "Neveikia: pasirink išvesties ekraną (ne pagrindinį).");
+        }
+    }
+
     fn opts(&self) -> Opts {
         Opts {
             // Monitor capture would show the in-game box to the viewers: Auto stays on the window.
@@ -158,6 +243,7 @@ impl App {
             scale: self.cfg.scale,
             crop: self.cfg.crop,
             hud_corner: self.cfg.hud_corner,
+            hud_offset: self.cfg.hud_offset,
             hud_people: self.cfg.hud_people,
             chat_secs: self.cfg.chat_secs,
         }
@@ -172,9 +258,11 @@ impl App {
         let Some(out) = self.monitors.iter().find(|m| Some(&m.device) == self.output.as_ref()).cloned() else {
             return;
         };
-        self.cfg.last_exe = Some(exe.clone());
         self.cfg.output_device = Some(out.device.clone());
-        self.showing = format!("{exe} → {}", out.device.trim_start_matches(r"\\.\"));
+        self.now_showing(&exe);
+        if let Ok(mut p) = self.shared.pick.lock() {
+            *p = None;
+        }
         if let Ok(mut o) = self.shared.opts.lock() {
             *o = self.opts();
         }
@@ -190,6 +278,23 @@ impl App {
         if self.cfg.minimize_on_start {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
+    }
+
+    /// Remember the game and name it in the status line.
+    fn now_showing(&mut self, exe: &str) {
+        self.cfg.last_exe = Some(exe.into());
+        let out = self.output.as_deref().unwrap_or_default();
+        self.showing = format!("{exe} → {}", out.trim_start_matches(r"\\.\"));
+    }
+
+    /// While running: show this window instead, without a restart.
+    fn switch_to(&mut self, w: &GameWindow) {
+        let shown = self.shared.game.load(Ordering::Relaxed) == w.hwnd;
+        if let Ok(mut p) = self.shared.pick.lock() {
+            // Already on: only take back a pick that hasn't been acted on yet.
+            *p = (!shown).then(|| (w.exe.clone(), w.hwnd));
+        }
+        self.now_showing(&w.exe);
     }
 
     fn stop(&mut self) {
@@ -262,21 +367,43 @@ impl App {
             ui.add_enabled_ui(self.cfg.hud, |ui| {
                 egui::ComboBox::from_id_salt("hud_corner")
                     .width(ui.available_width())
-                    .selected_text(self.cfg.hud_corner.label())
+                    .selected_text(if self.cfg.hud_offset.is_some() {
+                        "Nutempta vieta"
+                    } else {
+                        self.cfg.hud_corner.label()
+                    })
                     .show_ui(ui, |ui| {
                         for c in Corner::ALL {
-                            ui.selectable_value(&mut self.cfg.hud_corner, c, c.label());
+                            let here = self.cfg.hud_offset.is_none() && self.cfg.hud_corner == c;
+                            if ui.selectable_label(here, c.label()).clicked() {
+                                self.cfg.hud_corner = c;
+                                self.cfg.hud_offset = None;
+                            }
                         }
                     });
             });
         });
         ui.add_enabled_ui(self.cfg.hud, |ui| {
+            let editing = self.shared.hud_edit.load(Ordering::Relaxed);
+            let label = if editing {
+                "✔ Palikti čia"
+            } else {
+                "Nutempti langelį į kitą vietą"
+            };
+            if ui
+                .add(egui::Button::selectable(editing, label))
+                .on_hover_text("Langelis pasirodo žaidimo ekrane. Nutempk jį pele, tada spausk „Palikti čia“.")
+                .clicked()
+            {
+                self.shared.hud_edit.store(!editing, Ordering::Relaxed);
+            }
             ui.horizontal(|ui| {
                 ui.label("Chat'o žinutė matosi");
                 ui.add(egui::DragValue::new(&mut self.cfg.chat_secs).suffix(" s").range(3..=300));
                 ui.checkbox(&mut self.cfg.hud_people, "Rodyti, kas chat'e");
             });
         });
+        self.idle_ui(ui);
         ui.checkbox(&mut self.cfg.start_on_launch, "Atsidarius programai iškart Start (laukia žaidimo)");
         if ui.checkbox(&mut self.cfg.tray, "Ikona tray'uje (sumažinus slepiasi ten)").changed() {
             self.tray = if self.cfg.tray { tray::spawn(self.shared.clone()) } else { None };
@@ -465,9 +592,26 @@ impl eframe::App for App {
         if std::mem::take(&mut self.start_now) && !self.running() {
             self.start(&ctx);
         }
+        // The in-game box was dragged somewhere: into the settings, and only then forgotten.
+        let spot = self.shared.hud_spot.lock().ok().and_then(|s| *s);
+        if let Some((corner, offset)) = spot {
+            self.cfg.hud_corner = corner;
+            self.cfg.hud_offset = Some(offset);
+        }
         // Settings apply live; remember them.
         if let Ok(mut o) = self.shared.opts.lock() {
             *o = self.opts();
+        }
+        if spot.is_some()
+            && let Ok(mut s) = self.shared.hud_spot.lock()
+            && *s == spot
+        {
+            *s = None;
+        }
+        self.cover_output();
+        // The button to finish dragging is gone: back to clicks going through the box.
+        if ctx.input(|i| i.viewport().minimized) == Some(true) || !self.cfg.hud {
+            self.shared.hud_edit.store(false, Ordering::Relaxed);
         }
         if self.cfg != self.saved {
             self.cfg.save();
@@ -481,7 +625,9 @@ impl eframe::App for App {
         }
         let running = self.running();
         let now = ctx.input(|i| i.time);
-        if !running && now - self.last_refresh > 2.0 {
+        // While running only when the window is in use: nothing extra during the game.
+        let in_use = !running || ctx.input(|i| i.viewport().focused) == Some(true);
+        if in_use && now - self.last_refresh > 2.0 {
             self.refresh();
             self.last_refresh = now;
         }
@@ -562,7 +708,9 @@ impl eframe::App for App {
                     .selected_text(out_label)
                     .show_ui(ui, |ui| {
                         for (i, m) in self.monitors.iter().enumerate() {
-                            ui.selectable_value(&mut self.output, Some(m.device.clone()), m.label(i));
+                            if ui.selectable_value(&mut self.output, Some(m.device.clone()), m.label(i)).clicked() {
+                                self.cfg.output_device = Some(m.device.clone());
+                            }
                         }
                     });
             });
@@ -571,11 +719,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Žaidimas").strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(!running, egui::Button::new("⟳"))
-                        .on_hover_text("Atnaujinti sąrašą")
-                        .clicked()
-                    {
+                    if ui.button("⟳").on_hover_text("Atnaujinti sąrašą").clicked() {
                         self.refresh();
                     }
                     ui.add(
@@ -587,32 +731,34 @@ impl eframe::App for App {
             });
             let filter = self.filter.to_lowercase();
             let mut start_now = false;
+            let mut clicked: Option<GameWindow> = None;
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.add_enabled_ui(!running, |ui| {
-                        for w in &self.windows {
-                            if !filter.is_empty() && !w.title.to_lowercase().contains(&filter) && !w.exe.to_lowercase().contains(&filter) {
-                                continue;
-                            }
-                            let selected = self.game == Some(w.hwnd);
-                            let last = Some(&w.exe) == self.cfg.last_exe.as_ref();
-                            let text = RichText::new(format!("{}{}\n{}", if last { "★ " } else { "" }, w.title, w.exe));
-                            // `min_size`, not `add_sized`: that one centres the text.
-                            let r = ui.add(egui::Button::selectable(selected, text).min_size(vec2(ui.available_width(), 34.0)));
-                            if r.clicked() {
-                                self.game = Some(w.hwnd);
-                            }
-                            if r.double_clicked() {
-                                self.game = Some(w.hwnd);
-                                start_now = true;
-                            }
+                    for w in &self.windows {
+                        if !filter.is_empty() && !w.title.to_lowercase().contains(&filter) && !w.exe.to_lowercase().contains(&filter) {
+                            continue;
                         }
-                        if self.windows.is_empty() {
-                            ui.label("Nerasta langų. Paleisk žaidimą ir spausk ⟳.");
+                        let selected = self.game == Some(w.hwnd);
+                        let last = Some(&w.exe) == self.cfg.last_exe.as_ref();
+                        let text = RichText::new(format!("{}{}\n{}", if last { "★ " } else { "" }, w.title, w.exe));
+                        // `min_size`, not `add_sized`: that one centres the text.
+                        let r = ui.add(egui::Button::selectable(selected, text).min_size(vec2(ui.available_width(), 34.0)));
+                        if r.clicked() {
+                            clicked = Some(w.clone());
                         }
-                    });
+                        start_now |= r.double_clicked();
+                    }
+                    if self.windows.is_empty() {
+                        ui.label("Nerasta langų. Paleisk žaidimą ir spausk ⟳.");
+                    }
                 });
             });
+            if let Some(w) = clicked {
+                self.game = Some(w.hwnd);
+                if running {
+                    self.switch_to(&w);
+                }
+            }
             if start_now && !running {
                 self.start(&ctx);
             }

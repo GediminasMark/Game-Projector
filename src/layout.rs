@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::Corner;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Scale {
     /// Whole picture, black bars where the aspect ratios differ.
@@ -99,6 +101,31 @@ pub fn crop_rect(area: (u32, u32, u32, u32), crop: Crop) -> (u32, u32, u32, u32)
     (x + left, y + top, w, h)
 }
 
+/// Where a `size` box goes on a `screen`: `offset` pixels away from the corner.
+pub fn from_corner(corner: Corner, offset: (i32, i32), size: (i32, i32), screen: (i32, i32)) -> (i32, i32) {
+    (
+        if corner.is_left() { offset.0 } else { screen.0 - size.0 - offset.0 },
+        if corner.is_top() { offset.1 } else { screen.1 - size.1 - offset.1 },
+    )
+}
+
+/// A `size` box dragged to `at`: kept on the `screen`, as the nearest corner and the distance from it
+/// as a part of the screen's size (so it fits another resolution too).
+pub fn to_corner(at: (i32, i32), size: (i32, i32), screen: (i32, i32)) -> (Corner, [f32; 2]) {
+    let free = ((screen.0 - size.0).max(0), (screen.1 - size.1).max(0));
+    let (x, y) = (at.0.clamp(0, free.0), at.1.clamp(0, free.1));
+    let (left, top) = (x * 2 <= free.0, y * 2 <= free.1);
+    let corner = match (top, left) {
+        (true, true) => Corner::TopLeft,
+        (true, false) => Corner::TopRight,
+        (false, true) => Corner::BottomLeft,
+        (false, false) => Corner::BottomRight,
+    };
+    let x = if left { x } else { free.0 - x };
+    let y = if top { y } else { free.1 - y };
+    (corner, [x as f32 / screen.0.max(1) as f32, y as f32 / screen.1.max(1) as f32])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +220,28 @@ mod tests {
         };
         let (_, _, w, h) = crop_rect((0, 0, 100, 50), c);
         assert_eq!((w, h), (1, 50));
+    }
+
+    #[test]
+    fn dragged_box_stays_where_it_was_dropped() {
+        let (size, screen) = ((360, 60), (1920, 1080));
+        for (at, corner) in [
+            ((100, 200), Corner::TopLeft),
+            ((1500, 30), Corner::TopRight),
+            ((0, 1020), Corner::BottomLeft),
+            ((1300, 700), Corner::BottomRight),
+        ] {
+            let (c, [x, y]) = to_corner(at, size, screen);
+            assert_eq!(c, corner);
+            let offset = ((x * 1920.0).round() as i32, (y * 1080.0).round() as i32);
+            assert_eq!(from_corner(c, offset, size, screen), at);
+        }
+    }
+
+    #[test]
+    fn box_dragged_off_the_screen_is_brought_back() {
+        let (size, screen) = ((360, 60), (1920, 1080));
+        assert_eq!(to_corner((-500, -9), size, screen), (Corner::TopLeft, [0.0, 0.0]));
+        assert_eq!(to_corner((9000, 9000), size, screen), (Corner::BottomRight, [0.0, 0.0]));
     }
 }

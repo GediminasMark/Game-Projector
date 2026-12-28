@@ -320,6 +320,39 @@ fn main_window() -> Option<HWND> {
     (pid == std::process::id()).then_some(h)
 }
 
+/// Ask for a picture file (blocks until the owner chooses; not for the control window's thread).
+pub fn pick_picture() -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OPENFILENAMEW,
+    };
+    let filter = HSTRING::from("Paveikslėliai\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0\0");
+    let mut file = [0u16; 2048];
+    unsafe {
+        // The dialog shows shell folders, which need COM.
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let mut ask = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: main_window().unwrap_or_default(),
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: PWSTR(file.as_mut_ptr()),
+            nMaxFile: file.len() as u32,
+            Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        let chosen = GetOpenFileNameW(&mut ask).as_bool();
+        if com {
+            CoUninitialize();
+        }
+        if !chosen {
+            return None;
+        }
+    }
+    let end = file.iter().position(|&c| c == 0)?;
+    Some(std::ffi::OsString::from_wide(&file[..end]).into())
+}
+
 /// Hide the control window (to the tray).
 pub fn hide_main_window() {
     if let Some(h) = main_window() {

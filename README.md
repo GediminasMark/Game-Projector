@@ -1,73 +1,72 @@
 # Game Projector
 
-Rodo pasirinkto žaidimo langą per visą kitą ekraną – tą HDMI išėjimą, kuris eina į stream PC capture kortą.
-Vienas mygtukas: paleidi, pasirenki žaidimą, spaudi **Start**.
+Shows the window of a chosen game fullscreen on another display: the HDMI output that goes into the stream PC's capture card.
+One button: start it, pick the game, press **Start**. The app's own interface is in Lithuanian; its labels are quoted below as they appear.
 
-- Capture: **Windows Graphics Capture** (tas pats API kaip OBS „Window Capture (Windows 10+)“). Jokio DLL hook, todėl anti-cheat'ams nekliūva.
-- Output: D3D11 flip-model swapchain ant pasirinkto monitoriaus. Kadras visą laiką lieka GPU, nėra kompozitoriaus, encode'o ar CPU kopijų.
-- Išvesties langas yra borderless, topmost, niekada neperima fokuso ir nerodo kursoriaus. Jei santykiai skiriasi, aplink pridedamos juodos juostos.
-- Startuojant nustatomas aukštas CPU ir realtime GPU scheduling prioritetas (kaip OBS admin režime), kad capture nestrigtų, kai žaidimas apkrauna GPU 100 %.
-- Prisimena paskutinį žaidimą (★) ir išvesties monitorių: `%APPDATA%\GameProjector\config.json`.
+- Capture: **Windows Graphics Capture** (the same API as OBS "Window Capture (Windows 10+)"). No DLL hook, nothing is loaded into the game.
+- Output: a D3D11 flip-model swap chain on the chosen monitor. Frames stay on the GPU the whole way: no encoding, no CPU copies.
+- The output window is borderless and topmost, never takes focus and shows no cursor. When the aspect ratios differ, black bars are added.
+- Sets high CPU and realtime GPU scheduling priority at start (like OBS running as administrator), so capture doesn't stutter when the game uses the GPU at 100 %.
+- Remembers the last game (★) and the output monitor in `%APPDATA%\GameProjector\config.json`.
 
-## Kaip naudoti
+## How to use
 
-1. Prijunk antrą GPU išėjimą prie capture kortos. Windows ekranų nustatymuose jis turi būti **Extend**, ne Duplicate. Rezoliucija ir Hz turi atitikti kortos įvestį, pvz. 1920×1080 @ 60.
-2. Paleisk žaidimą **Borderless / Windowed fullscreen** režimu. Su exclusive fullscreen WGC kartais duoda juodą vaizdą.
-3. Paleisk `game-projector.exe` (pareikalaus administratoriaus teisių), pasirink išvestį ir žaidimą, spausk **Start** arba dukart spustelk žaidimą.
-4. Stream PC OBS'e capture korta tiesiog rodo švarų žaidimo vaizdą.
+1. Connect the second GPU output to the capture card. In the Windows display settings it must be **Extend**, not Duplicate. Resolution and refresh rate must match the card's input, e.g. 1920×1080 @ 60.
+2. Run the game in **Borderless / Windowed fullscreen**. Exclusive fullscreen can give a black picture, and a minimised game gives none at all.
+3. Run `game-projector.exe` (it asks for administrator rights), choose the output and the game, then press **Start** or double-click the game.
+4. In OBS on the stream PC the capture card simply shows the clean game picture.
 
-Projektorius pats sustoja, kai užsidaro žaidimo langas. Tada gali pasirinkti kitą žaidimą.
+To show another game, click it in the list: no Stop and Start needed. When the game closes, the output turns black; when the game is back, so is the picture.
 
-## Langelis virš žaidimo
+## Output without a game
 
-*Nustatymai → Langelis virš žaidimo*. Matai tik tu: žiūrovų skaičius, kas yra chat'e, paskutinės chat'o žinutės, fps ir vėlavimas. Tai atskiras permatomas langas, į žaidimą niekas neįkeliama, paspaudimai eina kiaurai. Tikrame exclusive fullscreen nesimato.
+*Nustatymai → Išvestis be žaidimo* (Settings → Output without a game): what the output shows while no game is on it or the game is minimised. The Windows desktop, a black screen (*Juodas ekranas*) or your own picture (*Mano paveikslėlis*: PNG, JPEG, WebP or BMP, scaled to fill the screen). It works as long as the app is running, in the tray too.
 
-Chat'ui spausk **Prisijungti su Twitch** ir naršyklėje patvirtink kodą. Vardus Twitch rodo tik tų, kas prisijungę ir yra chat'e.
+## Box over the game
 
-## Įdiegimas ir atnaujinimai
+*Nustatymai → Langelis virš žaidimo* (Settings → Box over the game). Only you see it: viewer count, who is in the chat, the latest chat messages, small cards for events (follow, sub, gift, bits, raid, channel points), fps and latency. It is a separate transparent window: nothing is loaded into the game and clicks go through it. It can't be seen over true exclusive fullscreen.
 
-Kiekvienas push'as į `main` GitHub'e sukompiliuoja exe ir išleidžia jį kaip release'ą `build-<nr>` (`.github/workflows/build.yml`). Įdiegta programa pati tikrina release'us (paleidžiant ir kas 6 val.), parsisiunčia naują exe, patikrina jo SHA-256 ir pakeičia save. Persikrauna tada, kai projektorius neveikia ir langas paslėptas tray'uje. Atidarytame lange yra mygtukas **Perkrauti dabar**. Failų kilnoti nebereikia.
+To move it, press **Nutempti langelį į kitą vietą** (Drag the box elsewhere), drag it with the mouse and press **Palikti čia** (Leave it here). Until then it takes clicks; afterwards they go through it again.
 
-Pirmas įdiegimas Windows'e (PowerShell):
+For the chat press **Prisijungti su Twitch** (Sign in with Twitch) and confirm the code in the browser. Twitch only gives the names of people who are signed in and in the chat.
+
+## Installation and updates
+
+Every push to `main` builds the exe on GitHub and publishes it as release `build-<number>` (`.github/workflows/build.yml`). The installed app checks the releases itself (at start and every 6 hours), downloads the new exe, verifies its SHA-256 and replaces itself. It restarts when the projector isn't running and its window is hidden in the tray. An open window has the button **Perkrauti dabar** (Restart now).
+
+First installation on Windows (PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/GediminasMark/Game-Projector/main/install.ps1 -OutFile install.ps1
 powershell -ExecutionPolicy Bypass -File install.ps1 -Repo GediminasMark/Game-Projector
 ```
 
-Programa įdiegiama į `%LOCALAPPDATA%\Programs\GameProjector` ir atsiranda Start meniu. Nustatymuose įjunk **Paleisti kartu su Windows**.
+The app is installed into `%LOCALAPPDATA%\Programs\GameProjector` and appears in the Start menu. Turn on **Paleisti kartu su Windows** (Start with Windows) in the settings.
 
-**Privatus repo:** reikia fine-grained token'o su *Contents: read* teise tam repo. Perduok jį `install.ps1 -Token <token>` (įrašomas į programos config'ą) arba įrašyk nustatymuose (*Nustatymai → GitHub token*). Atsisiunčiant `install.ps1` iš privataus repo, reikės to paties token'o arba nukopijuoti failą ranka.
+**Private repo:** needs a fine-grained token with *Contents: read* for that repo. Pass it with `install.ps1 -Token <token>` (saved in the app's config) or enter it in the settings (*Nustatymai → GitHub token*). Downloading `install.ps1` from a private repo needs the same token, or copy the file by hand.
 
-Atnaujinimai veikia tik CI build'uose (juose įkeptas `GP_REPO` ir `GP_BUILD`). Vietinis `cargo build` niekada savęs nekeičia.
+Updates only work in CI builds (they have `GP_REPO` and `GP_BUILD` baked in). A local `cargo build` never replaces itself.
 
 ## Build
 
-Reikia Rust (MSVC toolchain) ir Windows 10 1903+ (geriausia Windows 11, nes tik ten pavyksta išjungti geltoną capture rėmelį).
+Needs Rust (MSVC toolchain) and Windows 10 1903+ (Windows 11 is best: only there can the yellow capture border be turned off).
 
 ```powershell
-.\build.ps1          # cargo build --release ir exe nukopijuoja į dist\
+.\build.ps1          # cargo build --release, then copies the exe to dist\
 .\dist\game-projector.exe
 ```
 
-Arba be Rust ant Windows: push'ink į GitHub, ir `.github/workflows/build.yml` sukompiliuos `game-projector.exe` (Releases arba Actions → artifact).
-Iš macOS/Linux tipų patikra: `scripts/check-windows.sh`.
+Or without Rust on Windows: push to GitHub and `.github/workflows/build.yml` builds `game-projector.exe` (Releases, or Actions → artifact).
+Type-check from macOS/Linux: `scripts/check-windows.sh`. On a Mac `cargo run` opens the control window with made-up games and captures nothing.
 
-`cargo run` iš ne-admin terminalo nepasileis (error 740, „requires elevation“), nes manifest'as reikalauja admin teisių. Paleisk exe tiesiogiai arba terminalą kaip administratorių. Jei admin nereikia, `build.rs` pakeisk `requireAdministrator` į `asInvoker`. Tada viskas veiks, tik be GPU prioriteto.
+`cargo run` from a non-administrator terminal on Windows fails (error 740, "requires elevation"), because the manifest asks for administrator rights. Run the exe directly, or the terminal as administrator. If you don't need them, change `requireAdministrator` to `asInvoker` in `build.rs`: everything works, only without the GPU priority.
 
-## Struktūra
+## Structure
 
-| Failas | Kas |
-|---|---|
-| `src/ui.rs` | egui valdymo langas: monitorius, žaidimų sąrašas, Start/Stop, statusas |
-| `src/projector.rs` | Atskira gija: WGC capture → savo tekstūra → fullscreen trikampis → Present(vsync) |
-| `src/sys.rs` | Win32: langų ir monitorių sąrašai, proceso / GPU prioritetas |
-| `src/config.rs` | Prisimenami pasirinkimai |
-| `src/update.rs` | Savaiminis atnaujinimas iš GitHub Releases (SHA-256 patikra, exe keitimas, persikrovimas) |
-| `build.rs` | Manifest'as: admin + PerMonitorV2 DPI |
+What each file does is described in [`CLAUDE.md`](CLAUDE.md#architecture); goals, decisions and status are in [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
-## Žinomi apribojimai
+## Known limits
 
-- **HDR** žaidimai rodomi SDR formatu (BGRA8), todėl spalvos gali atrodyti išblukusios. Reikės FP16 capture ir tone-map'o.
-- Fiksuotas vienas output monitorius. Pakeitus Windows ekranų išdėstymą, reikia Stop ir Start.
-- Jei kompiuteryje du GPU, žaidimas, capture ir output turi būti ant to paties adapterio.
+- HDR games are converted to SDR for the output. Not yet confirmed on a real HDR setup.
+- After changing the Windows display layout, press Stop and Start.
+- With two GPUs in the computer, the game, the capture and the output must be on the same adapter.
