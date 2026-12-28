@@ -48,6 +48,8 @@ pub struct Opts {
     pub scale: Scale,
     pub crop: Crop,
     pub hud_corner: Corner,
+    pub hud_people: bool,
+    pub chat_secs: u32,
 }
 
 /// What the UI and the projector thread share.

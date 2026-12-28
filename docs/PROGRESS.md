@@ -57,7 +57,8 @@ Dual-PC stream setup'as Windows'e. Ant gaming PC žaidžiama, o antras GPU išė
 - Valdymo lango peržiūra Mac'e (`cargo run`, `src/preview/`): tikras langas su išgalvotais žaidimais ir monitoriais, be vaizdo fiksavimo ir be nustatymų išsaugojimo. Bendri tipai iškelti į `src/shared.rs`.
 - **Twitch alert'ai išimti** (`twitch.rs`, `alerts.rs`, `overlay.rs`, DPAPI, Direct2D, `tungstenite`): savininkas alert'us rodo per OBS stream PC.
 - Žaidimų sąrašo tekstas sulygiuotas kairėje.
-- **Langelis virš žaidimo** (`src/hud.rs`, nustatymuose, numatytai išjungtas): fps, praleisti kadrai, vėlavimas. Atskiras langas, į žaidimą nesikiša, nuo fiksavimo neslepiamas. Kai įjungtas, Auto fiksuoja tik žaidimo langą.
+- **Langelis virš žaidimo** (`src/hud.rs`, nustatymuose, numatytai išjungtas): LIVE ir žiūrovų skaičius, kas chat'e, fps ir vėlavimas, Twitch chat'o žinutės (numatytai 20 s) su animacijomis. Atskiras langas, į žaidimą nesikiša, nuo fiksavimo neslepiamas. Kai įjungtas, Auto fiksuoja tik žaidimo langą.
+- **Twitch** grįžo tik langeliui: chat'as (EventSub), žiūrovai ir chat'o dalyviai (Helix kas 30 s). Alert'ų nėra.
 
 ## 5. Kas patikrinta ir kas ne
 
@@ -66,7 +67,7 @@ Dual-PC stream setup'as Windows'e. Ant gaming PC žaidžiama, o antras GPU išė
 | Kompiliuojasi ir praeina clippy `x86_64-pc-windows-msvc` (tipų patikra iš Linux/Mac) | **Programa dar nė karto nepaleista tikrame Windows** |
 | `layout.rs` unit testai | Langelis virš žaidimo ir lango fiksavimas su Apex „Fullscreen“ |
 | Clippy praeina su CI kintamaisiais (`GP_REPO`, `GP_BUILD`) ir be jų | `install.ps1` tikrame Windows |
-| GitHub Actions: fmt, clippy, testai, release build ir `build-1` publikavimas (`windows-latest`) | |
+| GitHub Actions: fmt, clippy, testai, release build ir publikavimas (`windows-latest`) | Twitch chat'as, žiūrovai ir vardai su tikra paskyra |
 | | Savaiminis atnaujinimas (parsisiuntimas, exe keitimas, persikrovimas) |
 | | HDR, Auto režimas, tray ir autostart su tikrais žaidimais |
 

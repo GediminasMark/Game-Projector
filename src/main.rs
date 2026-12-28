@@ -7,6 +7,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code))]
 
+#[cfg(any(windows, test))]
+mod cards;
+#[cfg(any(windows, target_os = "macos"))]
+mod chat;
 #[cfg(any(windows, target_os = "macos"))]
 mod config;
 #[cfg_attr(target_os = "macos", path = "preview/hud.rs")]
@@ -25,6 +29,8 @@ mod sys;
 #[cfg_attr(target_os = "macos", path = "preview/tray.rs")]
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
+#[cfg(any(windows, target_os = "macos"))]
+mod twitch;
 #[cfg(any(windows, target_os = "macos"))]
 mod ui;
 #[cfg(any(windows, target_os = "macos"))]

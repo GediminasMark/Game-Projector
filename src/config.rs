@@ -39,6 +39,14 @@ pub enum Corner {
 }
 
 impl Corner {
+    pub fn is_left(self) -> bool {
+        matches!(self, Corner::TopLeft | Corner::BottomLeft)
+    }
+
+    pub fn is_top(self) -> bool {
+        matches!(self, Corner::TopLeft | Corner::TopRight)
+    }
+
     pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
 
     pub fn label(self) -> &'static str {
@@ -74,6 +82,12 @@ pub struct Config {
     /// The in-game box (fps, latency) over the game, only for the player.
     pub hud: bool,
     pub hud_corner: Corner,
+    /// The box also lists who is in the chat.
+    pub hud_people: bool,
+    /// How long a chat message stays in the box, in seconds.
+    pub chat_secs: u32,
+    /// Connect to Twitch when the app starts (set after the first successful sign-in).
+    pub twitch_auto: bool,
     /// Start projecting (waiting for `last_exe`) as soon as the app opens.
     pub start_on_launch: bool,
     /// Update from GitHub Releases (CI builds only).
@@ -97,6 +111,9 @@ impl Default for Config {
             tray: true,
             hud: false,
             hud_corner: Corner::default(),
+            hud_people: true,
+            chat_secs: 20,
+            twitch_auto: false,
             start_on_launch: false,
             auto_update: true,
             github_token: String::new(),

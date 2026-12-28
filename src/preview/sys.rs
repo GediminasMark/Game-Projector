@@ -60,3 +60,18 @@ pub fn autostart_enabled() -> bool {
 pub fn set_autostart(_on: bool) -> Result<(), String> {
     Err("Peržiūroje (macOS) neveikia".into())
 }
+
+pub fn open_url(url: &str) {
+    if url.starts_with("https://") {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+}
+
+/// No DPAPI here: the Twitch sign-in is never written to disk.
+pub fn protect(_data: &[u8]) -> Option<Vec<u8>> {
+    None
+}
+
+pub fn unprotect(_data: &[u8]) -> Option<Vec<u8>> {
+    None
+}

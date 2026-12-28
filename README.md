@@ -18,6 +18,12 @@ Vienas mygtukas: paleidi, pasirenki žaidimą, spaudi **Start**.
 
 Projektorius pats sustoja, kai užsidaro žaidimo langas. Tada gali pasirinkti kitą žaidimą.
 
+## Langelis virš žaidimo
+
+*Nustatymai → Langelis virš žaidimo*. Matai tik tu: žiūrovų skaičius, kas yra chat'e, paskutinės chat'o žinutės, fps ir vėlavimas. Tai atskiras permatomas langas, į žaidimą niekas neįkeliama, paspaudimai eina kiaurai. Tikrame exclusive fullscreen nesimato.
+
+Chat'ui spausk **Prisijungti su Twitch** ir naršyklėje patvirtink kodą. Vardus Twitch rodo tik tų, kas prisijungę ir yra chat'e.
+
 ## Įdiegimas ir atnaujinimai
 
 Kiekvienas push'as į `main` GitHub'e sukompiliuoja exe ir išleidžia jį kaip release'ą `build-<nr>` (`.github/workflows/build.yml`). Įdiegta programa pati tikrina release'us (paleidžiant ir kas 6 val.), parsisiunčia naują exe, patikrina jo SHA-256 ir pakeičia save. Persikrauna tada, kai projektorius neveikia ir langas paslėptas tray'uje. Atidarytame lange yra mygtukas **Perkrauti dabar**. Failų kilnoti nebereikia.

@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use crate::shared::Shared;
+use crate::twitch::Twitch;
 
 pub struct Hud;
 
-pub fn spawn(_shared: Arc<Shared>) -> Option<Hud> {
+pub fn spawn(_shared: Arc<Shared>, _twitch: Arc<Twitch>) -> Option<Hud> {
     None
 }
