@@ -1,6 +1,7 @@
 //! What the output shows without a game: a window of ours over that monitor's desktop, black or with
-//! the owner's picture. It lies under the projector's window, which hides itself while it has
-//! nothing to show (`Shared::cover`). Drawn once with GDI, so it costs nothing while a game runs.
+//! the owner's picture or animation (`video`). It lies under the projector's window, which hides itself while it has
+//! nothing to show (`Shared::cover`). A picture is drawn once with GDI and an animation stands still
+//! under the projector's window, so neither costs anything while a game runs.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::sync::{Arc, mpsc};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLACK_BRUSH, BeginPaint, DIB_RGB_COLORS, EndPaint, FillRect, GetStockObject, HBRUSH,
-    InvalidateRect, PAINTSTRUCT, SetDIBitsToDevice,
+    InvalidateRect, PAINTSTRUCT, SetDIBitsToDevice, UpdateWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
@@ -19,6 +20,7 @@ use crate::picture;
 use crate::projector::{self, OUTPUT_CLASS};
 use crate::shared::Monitor;
 use crate::sys;
+use crate::video::{self, Video};
 
 struct Picture {
     pixels: Vec<u8>,
@@ -29,7 +31,14 @@ struct Picture {
 thread_local! {
     /// The window's thread has the picture; without one it's black.
     static PICTURE: RefCell<Option<Picture>> = const { RefCell::new(None) };
+    /// Or the animation, if the file is one.
+    static VIDEO: RefCell<Option<Video>> = const { RefCell::new(None) };
 }
+
+/// Keeps the window on top.
+const RAISE: usize = 1;
+/// Stops the animation while the projector's window is over it.
+const PLAY: usize = 2;
 
 /// The window; removed on drop.
 pub struct Cover {
@@ -38,7 +47,7 @@ pub struct Cover {
 }
 
 impl Cover {
-    /// The picture couldn't be read (it's black instead).
+    /// The file couldn't be shown (it's black instead).
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
     }
@@ -66,16 +75,19 @@ pub fn spawn(monitor: &Monitor, picture: Option<PathBuf>) -> Option<Cover> {
                 return;
             };
             raise(hwnd);
-            SetTimer(Some(hwnd), 1, 1000, None);
+            SetTimer(Some(hwnd), RAISE, 1000, None);
             let _ = tx.send(Some(hwnd.0 as usize));
-            // Black until the picture is read.
+            // Black until the file is read.
+            let _ = UpdateWindow(hwnd);
             if let Some(path) = picture {
-                match load(&path, width, height) {
-                    Some(p) => {
-                        PICTURE.set(Some(p));
-                        let _ = InvalidateRect(Some(hwnd), None, false);
-                    }
-                    None => bad.store(true, Ordering::Relaxed),
+                if let Some(p) = load(&path, width, height) {
+                    PICTURE.set(Some(p));
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                } else if let Ok(v) = Video::open(&path, hwnd, (width as u32, height as u32), bad.clone()) {
+                    VIDEO.set(Some(v));
+                    SetTimer(Some(hwnd), PLAY, 200, None);
+                } else {
+                    bad.store(true, Ordering::Relaxed);
                 }
             }
             let mut msg = MSG::default();
@@ -93,13 +105,15 @@ fn load(path: &Path, width: i32, height: i32) -> Option<Picture> {
     Some(Picture { pixels, width, height })
 }
 
+/// The projector's window while it shows something.
+fn output() -> Option<HWND> {
+    unsafe { FindWindowW(OUTPUT_CLASS, None).ok().filter(|&o| IsWindowVisible(o).as_bool()) }
+}
+
 /// Over other topmost windows (taskbar replacements), but right under the projector's.
 fn raise(h: HWND) {
     unsafe {
-        let above = FindWindowW(OUTPUT_CLASS, None)
-            .ok()
-            .filter(|&o| IsWindowVisible(o).as_bool())
-            .unwrap_or(HWND_TOPMOST);
+        let above = output().unwrap_or(HWND_TOPMOST);
         let _ = SetWindowPos(h, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
@@ -143,11 +157,29 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 paint(h);
                 LRESULT(0)
             }
+            WM_TIMER if wp.0 == PLAY => {
+                VIDEO.with_borrow_mut(|v| {
+                    if let Some(v) = v {
+                        v.play(output().is_none());
+                    }
+                });
+                LRESULT(0)
+            }
             WM_TIMER => {
                 raise(h);
                 LRESULT(0)
             }
+            video::WM_FRAME => {
+                VIDEO.with_borrow(|v| {
+                    if let Some(v) = v {
+                        v.show();
+                    }
+                });
+                LRESULT(0)
+            }
             WM_CLOSE => {
+                // The player goes before the window it draws into.
+                drop(VIDEO.take());
                 let _ = DestroyWindow(h);
                 LRESULT(0)
             }

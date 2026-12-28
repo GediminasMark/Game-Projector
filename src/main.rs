@@ -40,6 +40,8 @@ mod twitch;
 mod ui;
 #[cfg(any(windows, target_os = "macos"))]
 mod update;
+#[cfg(windows)]
+mod video;
 
 #[cfg(any(windows, target_os = "macos"))]
 fn main() -> eframe::Result {

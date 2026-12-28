@@ -128,7 +128,7 @@ fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
     code.ok_or_else(fail)
 }
 
-fn fail() -> windows::core::Error {
+pub fn fail() -> windows::core::Error {
     windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)
 }
 
@@ -184,6 +184,48 @@ pub fn cover_monitor(class_name: PCWSTR, title: PCWSTR, wndproc: WndProc, (x, y,
         )?;
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         Ok(hwnd)
+    }
+}
+
+/// The graphics card's D3D11 device, BGRA for interop with WinRT (capture, video).
+pub fn create_device(flags: D3D11_CREATE_DEVICE_FLAG) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let mut device = None;
+    let mut context = None;
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | flags,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )?;
+    }
+    Ok((device.ok_or_else(fail)?, context.ok_or_else(fail)?))
+}
+
+/// Flip-model swap chain for a window that covers a monitor.
+pub fn create_swap_chain(device: &ID3D11Device, hwnd: HWND, (width, height): (u32, u32)) -> Result<IDXGISwapChain1> {
+    let desc = DXGI_SWAP_CHAIN_DESC1 {
+        Width: width,
+        Height: height,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 3,
+        Scaling: DXGI_SCALING_STRETCH,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+        ..Default::default()
+    };
+    unsafe {
+        let factory: IDXGIFactory2 = device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
+        let swap = factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None)?;
+        let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+        Ok(swap)
     }
 }
 
@@ -341,22 +383,7 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
     unsafe {
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
 
-        // D3D11 device (BGRA for capture interop).
-        let mut device = None;
-        let mut context = None;
-        D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )?;
-        let device: ID3D11Device = device.ok_or_else(fail)?;
-        let context: ID3D11DeviceContext = context.ok_or_else(fail)?;
+        let (device, context) = create_device(D3D11_CREATE_DEVICE_FLAG(0))?;
         let dxgi: IDXGIDevice = device.cast()?;
         // Highest GPU thread priority (like OBS), so a game pinning the GPU at 100 % doesn't starve
         // our copy + draw. Only takes with the process-level priority from `sys::boost_priority`.
@@ -372,22 +399,7 @@ fn run(p: &Params, shared: &Shared, ui: &eframe::egui::Context) -> Result<String
         let place = (p.left, p.top, p.width, p.height);
         let hwnd = cover_monitor(OUTPUT_CLASS, w!("Game Projector output"), wndproc, place)?;
         let mut visible = true;
-        let adapter = dxgi.GetAdapter()?;
-        let factory: IDXGIFactory2 = adapter.GetParent()?;
-        let desc = DXGI_SWAP_CHAIN_DESC1 {
-            Width: p.width as u32,
-            Height: p.height as u32,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 3,
-            Scaling: DXGI_SCALING_STRETCH,
-            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-            ..Default::default()
-        };
-        let swap: IDXGISwapChain1 = factory.CreateSwapChainForHwnd(&device, hwnd, &desc, None, None)?;
-        let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+        let swap = create_swap_chain(&device, hwnd, (p.width as u32, p.height as u32))?;
         let back: ID3D11Texture2D = swap.GetBuffer(0)?;
         let mut rtv = None;
         device.CreateRenderTargetView(&back, None, Some(&mut rtv))?;

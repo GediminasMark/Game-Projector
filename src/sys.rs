@@ -327,7 +327,7 @@ pub fn pick_picture() -> Option<std::path::PathBuf> {
     use windows::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OPENFILENAMEW,
     };
-    let filter = HSTRING::from("Paveikslėliai\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0\0");
+    let filter = HSTRING::from("Paveikslėliai ir vaizdo įrašai\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.mp4;*.m4v;*.mov;*.wmv\0\0");
     let mut file = [0u16; 2048];
     unsafe {
         // The dialog shows shell folders, which need COM.

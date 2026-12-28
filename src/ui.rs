@@ -156,7 +156,7 @@ impl App {
         }
     }
 
-    /// Black or the owner's picture over the output's desktop, as the settings say.
+    /// Black or the owner's picture or animation over the output's desktop, as the settings say.
     fn cover_output(&mut self) {
         let picture = match self.cfg.idle {
             Idle::Picture => self.cfg.picture.clone(),
@@ -207,7 +207,7 @@ impl App {
                 }
             }
             ui.horizontal(|ui| {
-                let button = egui::Button::new("Pasirinkti paveikslėlį…");
+                let button = egui::Button::new("Pasirinkti failą…");
                 if ui.add_enabled(self.picking.is_none(), button).clicked() {
                     let (tx, rx) = mpsc::channel();
                     let ctx = ui.ctx().clone();
@@ -222,7 +222,7 @@ impl App {
                 ui.add(egui::Label::new(name.map_or("nepasirinktas".into(), |n| n.to_string_lossy())).truncate());
             });
             if self.cover.as_ref().is_some_and(|c| c.failed()) {
-                ui.colored_label(WARN, "Nepavyko atidaryti paveikslėlio – rodomas juodas ekranas.");
+                ui.colored_label(WARN, "Nepavyko atidaryti failo – rodomas juodas ekranas.");
             }
         }
         if self.cfg.idle != Idle::Desktop && self.covered.is_none() {

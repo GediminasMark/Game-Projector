@@ -45,7 +45,7 @@ impl Idle {
         match self {
             Idle::Desktop => "Darbalaukis (nieko nedengti)",
             Idle::Black => "Juodas ekranas",
-            Idle::Picture => "Mano paveikslėlis",
+            Idle::Picture => "Mano paveikslėlis arba animacija",
         }
     }
 }
@@ -88,7 +88,7 @@ pub struct Config {
     pub last_exe: Option<String>,
     /// Device name of the output monitor (e.g. `\\.\DISPLAY2`).
     pub output_device: Option<String>,
-    /// What the output shows without a game, and the owner's picture for it.
+    /// What the output shows without a game, and the owner's picture or video for it.
     pub idle: Idle,
     pub picture: Option<PathBuf>,
     /// Draw the mouse cursor into the capture.

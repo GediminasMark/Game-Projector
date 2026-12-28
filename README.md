@@ -20,7 +20,7 @@ To show another game, click it in the list: no Stop and Start needed. When the g
 
 ## Output without a game
 
-*Nustatymai → Išvestis be žaidimo* (Settings → Output without a game): what the output shows while no game is on it or the game is minimised. The Windows desktop, a black screen (*Juodas ekranas*) or your own picture (*Mano paveikslėlis*: PNG, JPEG, WebP or BMP, scaled to fill the screen). It works as long as the app is running, in the tray too.
+*Nustatymai → Išvestis be žaidimo* (Settings → Output without a game): what the output shows while no game is on it or the game is minimised. The Windows desktop, a black screen (*Juodas ekranas*) or your own picture or animation (*Mano paveikslėlis arba animacija*: PNG, JPEG, WebP or BMP, scaled to fill the screen; or a video such as MP4, played in a loop without sound and paused while a game is shown). It works as long as the app is running, in the tray too.
 
 ## Box over the game
 
