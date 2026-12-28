@@ -36,6 +36,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --release --locked -- -D warnings
       - run: cargo test --release --locked
+        timeout-minutes: 10
       # The in-game box as really drawn (src/hud.rs test), to look at.
       - uses: actions/upload-artifact@v4
         with:

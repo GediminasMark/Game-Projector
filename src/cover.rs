@@ -140,6 +140,8 @@ fn paint(h: HWND) {
                 let (w, h) = (p.width as u32, p.height as u32);
                 SetDIBitsToDevice(dc, 0, 0, w, h, 0, 0, 0, h, p.pixels.as_ptr().cast(), &info, DIB_RGB_COLORS);
             }
+            // Over an animation GDI has nothing to draw.
+            None if VIDEO.with_borrow(Option::is_some) => {}
             None => {
                 let mut all = RECT::default();
                 let _ = GetClientRect(h, &mut all);

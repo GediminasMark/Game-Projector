@@ -128,7 +128,7 @@ impl Drop for Video {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, MSG, PM_REMOVE, PeekMessageW};
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
     use windows::core::w;
 
     use super::*;
@@ -167,6 +167,8 @@ mod tests {
         while start.elapsed() < Duration::from_secs(5) {
             let mut msg = MSG::default();
             while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                // WM_PAINT comes back until the window has handled it.
+                unsafe { DispatchMessageW(&msg) };
                 if msg.message == WM_FRAME {
                     video.draw().unwrap();
                     let [middle, corner] = pixels(&video);
