@@ -431,8 +431,12 @@ pub fn boost_priority() -> Option<&'static str> {
     }
 }
 
-/// Open a link in the default browser.
+/// Open a link in the default browser. Only https: we run elevated, and the shell would start
+/// anything else it's given (files, programs, other protocols).
 pub fn open_url(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, PCWSTR, w};

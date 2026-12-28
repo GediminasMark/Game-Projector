@@ -276,6 +276,8 @@ fn device_flow(http: &ureq::Agent, tw: &Twitch, ui: &eframe::egui::Context) -> R
     let uri = v
         .get("verification_uri")
         .and_then(|x| x.as_str())
+        // Opened in the browser: only ever a Twitch page.
+        .filter(|u| u.starts_with("https://www.twitch.tv/"))
         .unwrap_or("https://www.twitch.tv/activate")
         .to_string();
     let mut interval = v.get("interval").and_then(|x| x.as_u64()).unwrap_or(5).max(1) as f32;
