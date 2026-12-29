@@ -69,6 +69,7 @@ A dual-PC stream setup on Windows. The game runs on the gaming PC, whose second 
 
 ### 2026-12-29 – what plays, for the stream's scene "Music"
 - `src/media.rs` reads the song from Windows (YouTube in a browser, any player), `src/song.rs` sends it to Apex Watcher on the stream PC (private repo `Apex-Watcher`), which shows it on a plate in the top right corner of the scene. Off until the stream PC's name is in the settings; nothing is sent while the scene is closed.
+- **Channel points for the stream's mascot:** what viewers buy goes over the same connection (`song::Orders`, filled by `twitch.rs`), also while the scene is closed; Apex Watcher keeps it until the mascot is on screen. It needs the Twitch sign-in here and the stream PC's name in the settings. The app also tells whether Twitch reports purchases, so that the mascot invites viewers only then.
 
 ## 5. What is verified and what is not
 
@@ -80,6 +81,7 @@ A dual-PC stream setup on Windows. The game runs on the gaming PC, whose second 
 | Look of the box (CI artifact `hud-preview`) | Other games, monitor capture (Auto without the box) |
 | | `build-8` changes on real Windows: icon, output kept on top, "minimised" status, tray with Smooth |
 | Reading a real player's song from Windows as administrator (CI test); the way to the plate with made-up songs (macOS preview) | The song from YouTube in the owner's browser: title, cover, place |
+| Purchases: unit test, and made-up ones through Apex Watcher to the mascot | A real channel points purchase from Twitch to the mascot |
 | | Switching games while running, dragging the in-game box, black screen/picture/animation on the output |
 
 ## 6. What is left (in order)
@@ -92,7 +94,8 @@ A dual-PC stream setup on Windows. The game runs on the gaming PC, whose second 
 2. Watch whether anything breaks during real streams.
 3. **Smart App Control** can block the unsigned exe. Options: turn SAC off, or sign with Azure Artifact Signing (can be added to CI).
 4. The song on the stream: the owner types the stream PC's name into the settings, then check with YouTube.
-5. Known gaps: a changed monitor layout needs Stop/Start; on hybrid-GPU laptops capture and output must be on the same adapter.
+5. Channel points: the owner updates the app, then one real purchase as a check.
+6. Known gaps: a changed monitor layout needs Stop/Start; on hybrid-GPU laptops capture and output must be on the same adapter.
 
 ## 7. Open questions to the owner
 

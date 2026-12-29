@@ -22,6 +22,7 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
 use crate::chat::{self, Feed};
+use crate::song::Orders;
 
 /// The owner's app "GMark Game Projector" (dev.twitch.tv/console, a Public client): an identifier,
 /// not a secret. Public clients have no secret.
@@ -38,6 +39,9 @@ const POLL: Duration = Duration::from_secs(30);
 const EVENTSUB_URL: &str = "wss://eventsub.wss.twitch.tv/ws?keepalive_timeout_seconds=10";
 /// Twitch sends a keepalive at least this often (seconds) when nothing else happens.
 const KEEPALIVE: u64 = 10;
+/// Channel points: what we call them in the status, and Twitch's event.
+const POINTS: &str = "taškai";
+const REDEMPTION: &str = "channel.channel_points_custom_reward_redemption.add";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
@@ -59,6 +63,8 @@ pub enum Phase {
 
 pub struct Twitch {
     pub feed: Arc<Feed>,
+    /// Channel points purchases, for the stream PC (`song`).
+    pub orders: Arc<Orders>,
     pub phase: Mutex<Phase>,
     pub stop: AtomicBool,
     pub running: AtomicBool,
@@ -68,6 +74,7 @@ impl Default for Twitch {
     fn default() -> Self {
         Twitch {
             feed: Arc::default(),
+            orders: Arc::default(),
             phase: Mutex::new(Phase::Off),
             stop: AtomicBool::new(false),
             running: AtomicBool::new(false),
@@ -144,6 +151,7 @@ fn run(tw: &Twitch, ui: &eframe::egui::Context) {
     while !tw.stop.load(Ordering::SeqCst) {
         tw.set(Phase::Connecting, ui);
         let result = sign_in(&http, &mut tokens, tw, ui).and_then(|me| session(&http, &mut tokens, &me, tw, ui));
+        tw.orders.live.store(false, Ordering::SeqCst);
         match result {
             Ok(()) => break,
             Err(e) => {
@@ -423,7 +431,7 @@ fn subscribe(http: &ureq::Agent, tokens: &mut Option<Tokens>, me: &Me, session_i
         ("gift", "channel.subscription.gift", "1", own.clone()),
         ("bits", "channel.cheer", "1", own.clone()),
         ("raid", "channel.raid", "1", json!({ "to_broadcaster_user_id": id })),
-        ("taškai", "channel.channel_points_custom_reward_redemption.add", "1", own),
+        (POINTS, REDEMPTION, "1", own),
     ];
     Ok(events
         .into_iter()
@@ -458,6 +466,7 @@ fn session(http: &ureq::Agent, tokens: &mut Option<Tokens>, me: &Me, tw: &Twitch
     let mut ws = connect(EVENTSUB_URL)?;
     let session_id = welcome(&mut ws)?;
     let missing = subscribe(http, tokens, me, &session_id)?;
+    tw.orders.live.store(!missing.contains(&POINTS), Ordering::SeqCst);
     let missing = (!missing.is_empty()).then(|| format!("Twitch neduoda: {}", missing.join(", ")));
     let mut polled: Option<Instant> = None;
 
@@ -482,6 +491,11 @@ fn session(http: &ureq::Agent, tokens: &mut Option<Tokens>, me: &Me, tw: &Twitch
         match message_type(&v) {
             "notification" => {
                 let kind = v.pointer("/payload/subscription/type").and_then(|x| x.as_str()).unwrap_or_default();
+                if kind == REDEMPTION
+                    && let Some(event) = v.pointer("/payload/event")
+                {
+                    tw.orders.add(event);
+                }
                 if let Some(line) = v.pointer("/payload/event").and_then(|e| chat::from_event(kind, e)) {
                     tw.feed.push(line);
                     ui.request_repaint();

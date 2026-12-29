@@ -100,7 +100,7 @@ impl App {
         } else {
             None
         };
-        let song = song::spawn(&cfg.song_to);
+        let song = song::spawn(&cfg.song_to, twitch.orders.clone());
         let start_now = cfg.start_on_launch && cfg.last_exe.is_some();
         let mut app = App {
             saved: cfg.clone(),
@@ -440,7 +440,7 @@ impl App {
             )
             .on_hover_text(
                 "Dainos pavadinimas iš naršyklės ar grotuvo siunčiamas ten veikiančiam „Apex Watcher“, ir tik kol atidaryta scena „Music“. \
-                 Tuščia – išjungta.",
+                 Ten pat siunčiami žiūrovų pirkimai už „Twitch“ taškus. Tuščia – išjungta.",
             );
         });
         let (text, color) = match self.song.state() {

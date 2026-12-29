@@ -1,9 +1,12 @@
 //! What plays on this PC (`media`), sent to Apex Watcher on the stream PC, which shows it in the scene "Music".
 //! We connect to it, so Windows' firewall has nothing to ask. Lines of JSON go there; a `1` or a `0` comes back:
 //! whether that scene is open. While it isn't, nothing is read and no title leaves this PC.
+//! What viewers buy with channel points (`Orders`) goes the same way, always: the stream's mascot does it.
 
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -40,6 +43,43 @@ pub enum State {
     Connected,
 }
 
+/// Bought with channel points and not sent yet: filled by `twitch`, emptied by the thread here.
+#[derive(Default)]
+pub struct Orders {
+    waiting: Mutex<VecDeque<(Instant, String)>>,
+    /// Twitch tells us about purchases now.
+    pub live: AtomicBool,
+}
+
+impl Orders {
+    const MAX: usize = 20;
+    const KEEP: Duration = Duration::from_secs(600);
+
+    /// `event`: Twitch's redemption event.
+    pub fn add(&self, event: &serde_json::Value) {
+        let text = |path: &str| event.pointer(path).and_then(|x| x.as_str());
+        let (Some(who), Some(title)) = (text("/user_name"), text("/reward/title")) else {
+            return;
+        };
+        if let Ok(mut w) = self.waiting.lock() {
+            if w.len() >= Self::MAX {
+                w.pop_front();
+            }
+            w.push_back((Instant::now(), format!("{}\n", serde_json::json!({ "bought": title, "who": who }))));
+        }
+    }
+
+    fn next(&self) -> Option<String> {
+        let mut w = self.waiting.lock().ok()?;
+        while let Some((at, line)) = w.pop_front() {
+            if at.elapsed() < Self::KEEP {
+                return Some(line);
+            }
+        }
+        None
+    }
+}
+
 /// What the settings and the sending thread share.
 #[derive(Default)]
 pub struct Sender {
@@ -73,7 +113,7 @@ impl Sender {
 }
 
 /// The thread ends with the app.
-pub fn spawn(address: &str) -> Arc<Sender> {
+pub fn spawn(address: &str, orders: Arc<Orders>) -> Arc<Sender> {
     let sender = Arc::new(Sender::default());
     sender.set_address(address);
     let s = sender.clone();
@@ -96,7 +136,7 @@ pub fn spawn(address: &str) -> Arc<Sender> {
             s.set(State::Searching);
             if let Some(stream) = connect(&address) {
                 s.set(State::Connected);
-                let _ = talk(stream, &mut media, || s.address() == address);
+                let _ = talk(stream, &mut media, &orders, || s.address() == address);
                 s.set(State::Searching);
             }
             tried = Some((address, Instant::now()));
@@ -113,7 +153,7 @@ fn connect(address: &str) -> Option<TcpStream> {
 }
 
 /// Looks at the song once a second and sends what changed, until the other side is gone or `go_on` says no.
-fn talk(mut stream: TcpStream, source: &mut impl Source, go_on: impl Fn() -> bool) -> std::io::Result<()> {
+fn talk(mut stream: TcpStream, source: &mut impl Source, orders: &Orders, go_on: impl Fn() -> bool) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(1)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut wanted = false;
@@ -122,6 +162,7 @@ fn talk(mut stream: TcpStream, source: &mut impl Source, go_on: impl Fn() -> boo
     // When this song began here, and the picture sent for it: browsers often give the picture later than the title.
     let mut since = Instant::now();
     let mut cover: Option<Vec<u8>> = None;
+    let mut live = None;
     while go_on() {
         let mut got = [0u8; 64];
         match stream.read(&mut got) {
@@ -135,6 +176,14 @@ fn talk(mut stream: TcpStream, source: &mut impl Source, go_on: impl Fn() -> boo
             }
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             Err(e) => return Err(e),
+        }
+        let now = orders.live.load(Ordering::SeqCst);
+        if live != Some(now) {
+            stream.write_all(format!("{}\n", serde_json::json!({ "orders": now })).as_bytes())?;
+            live = Some(now);
+        }
+        while let Some(order) = orders.next() {
+            stream.write_all(order.as_bytes())?;
         }
         if !wanted {
             // An empty line now and then shows that both are still there.
@@ -342,8 +391,9 @@ mod tests {
             at: 10.0,
             length: 200.0,
         };
-        let worker = std::thread::spawn(move || talk(stream, &mut Made(Some(song)), || true));
+        let worker = std::thread::spawn(move || talk(stream, &mut Made(Some(song)), &Orders::default(), || true));
         let mut lines = BufReader::new(mac.try_clone().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), r#"{"orders":false}"#);
         assert_eq!(lines.next().unwrap().unwrap(), "");
         mac.write_all(b"1").unwrap();
         let v: serde_json::Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
@@ -355,6 +405,28 @@ mod tests {
             .decode(v["cover"].as_str().unwrap())
             .unwrap();
         assert_eq!(image::load_from_memory(&jpeg).unwrap().width(), COVER);
+        drop(lines);
+        mac.shutdown(std::net::Shutdown::Both).unwrap();
+        drop(mac);
+        let _ = worker.join().unwrap();
+    }
+
+    /// Purchases go out also while the scene is closed, each once.
+    #[test]
+    fn sends_what_was_bought() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mac, _) = listener.accept().unwrap();
+        let orders = Orders::default();
+        orders.live.store(true, Ordering::SeqCst);
+        orders.add(&serde_json::json!({ "user_name": "Jonas", "reward": { "title": "Šok / Dance" } }));
+        orders.add(&serde_json::json!({ "user_name": "no reward" }));
+        let worker = std::thread::spawn(move || talk(stream, &mut Made(None), &orders, || true));
+        let mut lines = BufReader::new(mac.try_clone().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), r#"{"orders":true}"#);
+        let v: serde_json::Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({ "bought": "Šok / Dance", "who": "Jonas" }));
+        assert_eq!(lines.next().unwrap().unwrap(), "");
         drop(lines);
         mac.shutdown(std::net::Shutdown::Both).unwrap();
         drop(mac);
