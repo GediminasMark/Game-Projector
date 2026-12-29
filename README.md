@@ -30,6 +30,10 @@ To move it, press **Nutempti langelį į kitą vietą** (Drag the box elsewhere)
 
 For the chat press **Prisijungti su Twitch** (Sign in with Twitch) and confirm the code in the browser. Twitch only gives the names of people who are signed in and in the chat.
 
+## What plays, on the stream
+
+*Nustatymai → Kas groja – į stream kompiuterį* (Settings → What plays, to the stream PC): the name (`name.local`) or IP address of the stream PC. The app reads the song from Windows (YouTube in a browser or any player, the same as next to the volume buttons) and sends title, artist, place and cover to the owner's Apex Watcher there, which shows them on the stream. They are sent only while that scene is open, unencrypted, over your own network. Empty: off.
+
 ## Installation and updates
 
 Every push to `main` builds the exe on GitHub and publishes it as release `build-<number>` (`.github/workflows/build.yml`). The installed app checks the releases itself (at start and every 6 hours), downloads the new exe, verifies its SHA-256 and replaces itself. It restarts when the projector isn't running and its window is hidden in the tray. An open window has the button **Perkrauti dabar** (Restart now).

@@ -194,7 +194,14 @@ fn line(song: Option<&Playing>, fresh: bool, cover: Option<&[u8]>) -> String {
 
 /// The picture as a small square JPEG.
 fn shrink(file: &[u8]) -> Option<Vec<u8>> {
-    let picture = image::load_from_memory(file).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(file)).with_guessed_format().ok()?;
+    // A web page chose this picture: a huge one isn't worth the memory.
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 << 20);
+    reader.limits(limits);
+    let picture = reader.decode().ok()?;
     let (w, h) = (picture.width(), picture.height());
     let side = w.min(h);
     if side == 0 {
@@ -352,6 +359,14 @@ mod tests {
         mac.shutdown(std::net::Shutdown::Both).unwrap();
         drop(mac);
         let _ = worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_huge_cover_is_left_out() {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::GrayImage::new(5000, 10).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        assert!(shrink(&out.into_inner()).is_none());
+        assert!(shrink(b"no picture").is_none());
     }
 
     #[test]

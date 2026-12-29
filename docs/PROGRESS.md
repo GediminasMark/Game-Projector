@@ -1,6 +1,6 @@
 # Game Projector – goals, what is done, what is left
 
-> Updated 2026-12-28. Update this file with every significant change (in the same commit).
+> Updated 2026-12-29. Update this file with every significant change (in the same commit).
 > Technical details for agents are in [`CLAUDE.md`](../CLAUDE.md), usage in [`README.md`](../README.md).
 
 ## 1. What it is for
@@ -67,6 +67,9 @@ A dual-PC stream setup on Windows. The game runs on the gaming PC, whose second 
 - **Switching games without Stop/Start:** the list stays usable while running, a click switches the picture (before, the list was locked).
 - Everything on GitHub is in English from now on; the app's UI stays Lithuanian.
 
+### 2026-12-29 – what plays, for the stream's scene "Music"
+- `src/media.rs` reads the song from Windows (YouTube in a browser, any player), `src/song.rs` sends it to Apex Watcher on the stream PC (private repo `Apex-Watcher`), which shows it on a plate in the top right corner of the scene. Off until the stream PC's name is in the settings; nothing is sent while the scene is closed.
+
 ## 5. What is verified and what is not
 
 | Verified | Not verified |
@@ -76,6 +79,7 @@ A dual-PC stream setup on Windows. The game runs on the gaming PC, whose second 
 | Unit tests (`layout`, `cards`, `chat`), clippy, CI and releases | Tray and start with Windows |
 | Look of the box (CI artifact `hud-preview`) | Other games, monitor capture (Auto without the box) |
 | | `build-8` changes on real Windows: icon, output kept on top, "minimised" status, tray with Smooth |
+| Reading a real player's song from Windows as administrator (CI test); the way to the plate with made-up songs (macOS preview) | The song from YouTube in the owner's browser: title, cover, place |
 | | Switching games while running, dragging the in-game box, black screen/picture/animation on the output |
 
 ## 6. What is left (in order)
@@ -87,7 +91,8 @@ A dual-PC stream setup on Windows. The game runs on the gaming PC, whose second 
    - Smooth keeps its bar above all windows: `projector.rs` raises the output window above other topmost ones every second.
 2. Watch whether anything breaks during real streams.
 3. **Smart App Control** can block the unsigned exe. Options: turn SAC off, or sign with Azure Artifact Signing (can be added to CI).
-4. Known gaps: a changed monitor layout needs Stop/Start; on hybrid-GPU laptops capture and output must be on the same adapter.
+4. The song on the stream: the owner types the stream PC's name into the settings, then check with YouTube.
+5. Known gaps: a changed monitor layout needs Stop/Start; on hybrid-GPU laptops capture and output must be on the same adapter.
 
 ## 7. Open questions to the owner
 
