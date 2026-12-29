@@ -21,6 +21,9 @@ mod cover;
 mod hud;
 #[cfg(any(windows, target_os = "macos", test))]
 mod layout;
+#[cfg_attr(target_os = "macos", path = "preview/media.rs")]
+#[cfg(any(windows, target_os = "macos"))]
+mod media;
 #[cfg(any(windows, test))]
 mod picture;
 #[cfg_attr(target_os = "macos", path = "preview/projector.rs")]
@@ -28,6 +31,8 @@ mod picture;
 mod projector;
 #[cfg(any(windows, target_os = "macos"))]
 mod shared;
+#[cfg(any(windows, target_os = "macos"))]
+mod song;
 #[cfg_attr(target_os = "macos", path = "preview/sys.rs")]
 #[cfg(any(windows, target_os = "macos"))]
 mod sys;

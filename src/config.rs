@@ -115,6 +115,8 @@ pub struct Config {
     pub chat_secs: u32,
     /// Connect to Twitch when the app starts (set after the first successful sign-in).
     pub twitch_auto: bool,
+    /// The stream PC (name or IP address) that shows what plays here, with Apex Watcher on it. Empty: off.
+    pub song_to: String,
     /// Start projecting (waiting for `last_exe`) as soon as the app opens.
     pub start_on_launch: bool,
     /// Update from GitHub Releases (CI builds only).
@@ -144,6 +146,7 @@ impl Default for Config {
             hud_people: true,
             chat_secs: 20,
             twitch_auto: false,
+            song_to: String::new(),
             start_on_launch: false,
             auto_update: true,
             github_token: String::new(),

@@ -15,6 +15,7 @@ use crate::cover::{self, Cover};
 use crate::hud::{self, Hud};
 use crate::layout::Scale;
 use crate::projector::{self, Opts, Params, Shared};
+use crate::song;
 use crate::sys::{self, GameWindow, Monitor};
 use crate::tray::{self, Tray};
 use crate::twitch::{self, Phase, Twitch};
@@ -83,6 +84,7 @@ struct App {
     autostart: bool,
     autostart_err: Option<String>,
     updater: Arc<Updater>,
+    song: Arc<song::Sender>,
 }
 
 impl App {
@@ -98,6 +100,7 @@ impl App {
         } else {
             None
         };
+        let song = song::spawn(&cfg.song_to);
         let start_now = cfg.start_on_launch && cfg.last_exe.is_some();
         let mut app = App {
             saved: cfg.clone(),
@@ -124,6 +127,7 @@ impl App {
             autostart: sys::autostart_enabled(),
             autostart_err: None,
             updater,
+            song,
         };
         app.refresh();
         app
@@ -404,6 +408,7 @@ impl App {
             });
         });
         self.idle_ui(ui);
+        self.song_ui(ui);
         ui.checkbox(&mut self.cfg.start_on_launch, "Atsidarius programai iškart Start (laukia žaidimo)");
         if ui.checkbox(&mut self.cfg.tray, "Ikona tray'uje (sumažinus slepiasi ten)").changed() {
             self.tray = if self.cfg.tray { tray::spawn(self.shared.clone()) } else { None };
@@ -423,6 +428,27 @@ impl App {
         }
         ui.separator();
         self.update_ui(ui);
+    }
+
+    fn song_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Kas groja – į stream kompiuterį");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cfg.song_to)
+                    .hint_text("vardas.local arba IP")
+                    .desired_width(ui.available_width()),
+            )
+            .on_hover_text(
+                "Dainos pavadinimas iš naršyklės ar grotuvo siunčiamas ten veikiančiam „Apex Watcher“, ir tik kol atidaryta scena „Music“. \
+                 Tuščia – išjungta.",
+            );
+        });
+        let (text, color) = match self.song.state() {
+            song::State::Off => return,
+            song::State::Searching => ("Ieškoma stream kompiuterio…", WARN),
+            song::State::Connected => ("Stream kompiuteris prijungtas", OK),
+        };
+        ui.small(RichText::new(text).color(color));
     }
 
     fn update_ui(&mut self, ui: &mut egui::Ui) {
@@ -617,6 +643,7 @@ impl eframe::App for App {
             self.cfg.save();
             self.saved = self.cfg.clone();
         }
+        self.song.set_address(&self.cfg.song_to);
         self.updater.enabled.store(self.cfg.auto_update, Ordering::SeqCst);
         if let Ok(mut t) = self.updater.token.lock()
             && *t != self.cfg.github_token
